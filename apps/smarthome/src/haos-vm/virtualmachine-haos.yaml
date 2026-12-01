@@ -1,5 +1,5 @@
-# The Home Assistant VM: 4 vCPU, 8 GiB, one 32 GiB boot disk layered on the haos-18-2 backing
-# image, bridged onto VLAN 30 through the lan-automation network in this namespace.
+# The Home Assistant VM: 4 vCPU, 8 GiB, one 32 GiB boot disk layered on the Home Assistant OS
+# backing image, bridged onto VLAN 30 through the lan-automation network in this namespace.
 #
 # UNLIKE THE VM IT REPLACED, THIS ONE IS A RECIPE. `default/haos` adopted a machine built by
 # hand in the UI: its PVC, its cloud-init Secret and its per-image StorageClass all carried
@@ -21,9 +21,41 @@
 # backing image, which takes minutes.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
+# ─── THE imageId AND storageClassName IN THE ANNOTATION BELOW ARE BOT-WRITTEN. ──────────────
+# `moon run smarthome:self_upgrade` derives both from the image's name, which is itself derived
+# from the published `url` and `checksum` - see ../haos-image/virtualmachineimage-haos.yaml. Both
+# are rewritten in the SAME commit as the image, and ONE WITHOUT THE OTHER CANNOT BE WRITTEN AT
+# ALL. Harvester's VM validator re-checks every entry whose `imageId` or `storageClassName`
+# changed, resolves the class through its backing image back to an image id, and rejects a
+# disagreement outright - `imageId ... in volume template does not match backing image of storage
+# class ... (expected ...)`. A class that does not exist yet fails earlier still, which is why the
+# haos-vm bundle `dependsOn` haos-image in fleet.yaml. So the cross-bundle consistency that
+# `smarthome:self_upgrade` writes is independently enforced by the cluster, which is what makes a
+# separate CI assertion unnecessary: the writer runs in CI, and a disagreement it somehow let
+# through would be refused at apply time rather than deployed.
+#
+# Rewriting them never disturbs a RUNNING guest, and never disturbs a STOPPED one either. Once the
+# PVC named in the template exists, `createPVCsFromAnnotation` reconciles exactly ONE field from
+# it - `spec.resources.requests.storage`, and only upward. `imageId` and `storageClassName` are
+# read on the CREATE path alone; afterwards they are never compared and never reported, so
+# rewriting them is a silent no-op. The gate is the PVC being ABSENT, not the guest being new:
+# because the template's name is fixed at `haos-boot`, even a cold boot changes nothing while that
+# PVC survives.
+#
+# There is no live path either. Harvester hot-plugs ADDITIONAL volumes but cannot replace a boot
+# disk, every other edit needs a restart that re-applies the same spec, and Harvester v1.9 carries
+# no implementation of KubeVirt's volume migration. The volume itself refuses as well, because
+# Longhorn's validator answers `BackingImage is immutable` to both a re-point and a clear.
+#
+# So moving a live guest onto a new image means deleting the boot PVC and letting it be recreated,
+# then restoring the Home Assistant data from a Home Assistant backup. That is rarely worth doing,
+# since Home Assistant OS updates itself in place over RAUC A/B slots - the image is install media
+# and a running guest is SUPPOSED to diverge from it.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
 # HOW THE BOOT DISK IS BUILT. The `volumeClaimTemplates` annotation names a disk on the
-# per-image StorageClass `haos-18-2`, which exists because the image sets
-# `spec.backingImageName` - see ../haos-image/virtualmachineimage-haos.yaml. The VM controller creates
+# per-image StorageClass, which is named after the image because the image sets
+# `spec.backingImageName`. The VM controller creates
 # a plain PVC from that template (`createPVCsFromAnnotation`), Longhorn provisions a volume that
 # is a thin DELTA on the backing image of the same name, and no CDI object is involved: no
 # DataVolume, no golden PVC, no VolumeSnapshot, no StorageProfile. Two things worth stating:
@@ -69,7 +101,7 @@ metadata:
   name: haos
   namespace: haos
   annotations:
-    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"haos-boot","annotations":{"harvesterhci.io/imageId":"haos/haos-18-2"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"32Gi"}},"volumeMode":"Block","storageClassName":"haos-18-2"}}]'
+    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"haos-boot","annotations":{"harvesterhci.io/imageId":"haos/haos-18-2-b0a03560"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"32Gi"}},"volumeMode":"Block","storageClassName":"haos-18-2-b0a03560"}}]'
   labels:
     harvesterhci.io/os: linux
 spec:

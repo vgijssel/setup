@@ -15,9 +15,16 @@ tags:
 # with the fabric in apps/hypervisor.
 
 tasks:
-  # Point the VirtualMachineImage at the artifact libs/haos-image publishes. Writes two fields and
-  # nothing else -- `release:self_upgrade` depends on this and does the commit, so every consumer's
-  # pin lands in one commit on one pull request.
+  # Point the HAOS guest at the artifact libs/haos-image publishes. Writes the image's `name`,
+  # `description`, `backingImageName`, `displayName`, `url`, and `checksum`, plus the boot disk's
+  # `imageId` and `storageClassName` -- nothing else. `release:self_upgrade` depends on this and
+  # does the commit, so every consumer's pin lands in one commit on one pull request.
+  #
+  # BOTH BUNDLES, ONE TASK. The image's name is derived from its `url` and `checksum`, so a new
+  # artifact renames it, and the per-image StorageClass with it. The VM's volumeClaimTemplates
+  # annotation names that class, and Harvester rejects a guest naming a class that does not exist,
+  # so the two cannot be written apart. Fleet cannot share a value between two bundles, which is
+  # why the name is written twice rather than referenced once.
   #
   # Depends on haos-image:build because the URL and the checksum both come from dist/pin.json,
   # which that build emits. The checksum has to describe the exact published bytes, and only the
@@ -28,15 +35,24 @@ tasks:
       - haos-image:build
     options:
       runFromWorkspaceRoot: false
-      # RUNS IN CI and is cached. It reaches nothing and is a pure function of its inputs: the
-      # pin.json the build emitted and the manifest it rewrites. Running it on every pull request
-      # is the point -- an idempotent writer is only trustworthy if something exercises it, and
-      # the second run over unchanged inputs is what proves the pin converged rather than
-      # oscillating. On a pull request where the pin is already current it writes nothing.
+      # RUNS IN CI, and is cached. There is no separate `--check` task, because a writer that runs
+      # is strictly stronger than an assertion standing in for one: it recomputes the derivation
+      # from the same inputs and makes the file agree, so nothing has to be kept in step with the
+      # derivation by hand, and a hand-edited field is corrected rather than merely reported.
+      #
+      # Cacheable despite writing into src/. The manifests are inputs AND outputs, so the first
+      # run after any change re-derives and rewrites, and the run after that is a cache hit that
+      # restores the identical bytes. The derivation is pure -- sha256 over the pinned `url` and
+      # `checksum` -- so the fixed point is reached in one run and stays there.
+      #
+      # Same shape as secret:self_upgrade, and for the same reason: both are pure functions of a
+      # build output, so neither needs the network or an already-published tag.
       cache: true
     inputs:
       - file: ./scripts/self_upgrade.py
       - file: ./src/haos-image/virtualmachineimage-haos.yaml
+      - file: ./src/haos-vm/virtualmachine-haos.yaml
       - file: /libs/haos-image/dist/pin.json
     outputs:
       - src/haos-image/virtualmachineimage-haos.yaml
+      - src/haos-vm/virtualmachine-haos.yaml

@@ -240,7 +240,8 @@ Merge-to-published, end to end:
    in **one** commit, as `vgijssel-bot`. It writes nothing itself: it `deps` on a `self_upgrade`
    task per consuming app — `secret:self_upgrade` for the init-container image tags and the
    matching `plugins.<name>.{version,sha256}`, `smarthome:self_upgrade` for the HAOS image's
-   `url`/`checksum` — and commits whatever they left in the worktree. Adding a consumer is a
+   derived name plus its `url` and `checksum`, across both of that app's bundles, and commits
+   whatever they left in the worktree. Adding a consumer is a
    script plus one `deps` line; the release tooling learns nothing about it. Those values are
    **bot-written**; hand edits are overwritten.
 5. **A human merges that PR**, and that is what makes the new plugin the deployed state. It is a
@@ -266,6 +267,18 @@ Things that look like bugs and are not:
   digests, not the checksum of a file *inside* an image, so pointed at both it would move the tag
   and strand the checksum. Its manager here exists only to surface a published version that has
   not been pinned yet.
+- **A new HAOS artifact RENAMES the image, and its predecessor is then kept forever.** A
+  `VirtualMachineImage` has an immutable `spec.url`, so rewriting that under an unchanged
+  `metadata.name` is an illegal patch rather than an upgrade, and that is what wedged the guest in
+  `ErrApplied` for five days. `smarthome:self_upgrade` therefore derives `metadata.name` from the
+  `url` and the `checksum`, so a new artifact arrives as a SIBLING and immutability is never
+  tested. The superseded object carries `helm.sh/resource-policy: keep` because Longhorn answers
+  `BackingImage is immutable` for the volume layered on it, and its only merge operation is an
+  export into yet another backing image, so the old image has to outlive that volume and gets
+  deleted by hand. Nothing moves a RUNNING guest onto the new image either: the annotation naming
+  it is inert once the boot PVC exists, and Home Assistant OS updates itself over RAUC A/B slots.
+  The pin describes the next cold start, which is why bumping it is a deliberate act and Renovate
+  only ever touches `libs/haos-image/moon.yml`.
 - **Changing a plugin's `src/` with no version bump publishes nothing.** Versions are
   immutable; the conventional-commit type is what ships a change. `renovate.json` types
   dependency updates in these two directories as `fix` for exactly this reason — otherwise an
@@ -279,6 +292,7 @@ bin/release-please release-pr --repo-url=vgijssel/setup --target-branch=<branch>
   --token="$(gh auth token)" --dry-run
 moon run release:test                 # bats over both bin/ scripts; no network, no docker
 moon run release:self_upgrade_check   # assert the committed pins agree across both bundles
+moon run smarthome:self_upgrade       # re-derive the HAOS image name from its url and checksum
 bin/openbao-plugin-pin                # write the pins into both values files (no git)
 SELF_UPGRADE_DRY_RUN=1 moon run release:self_upgrade   # commit locally, never push or call gh
 printf 'feat(x): y' | bin/commitlint  # the same rules CI applies to a PR title

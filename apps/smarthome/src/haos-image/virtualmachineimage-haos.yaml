@@ -15,10 +15,24 @@
 # disks are thin deltas on the backing image, so there is also no fully allocated golden PVC
 # costing 32 GiB per replica.
 #
-# ─── THE URL AND CHECKSUM BELOW ARE BOT-WRITTEN. DO NOT HAND-EDIT. ──────────────────────────
-# `moon run smarthome:self_upgrade` writes both, from libs/haos-image/dist/pin.json, and
+# ─── THE NAME, URL AND CHECKSUM BELOW ARE BOT-WRITTEN. DO NOT HAND-EDIT. ────────────────────
+# `moon run smarthome:self_upgrade` writes all of them, from libs/haos-image/dist/pin.json, and
 # `release:self_upgrade` proposes the result as a pull request. A hand edit is overwritten by the
 # next publish.
+#
+# THE NAME IS A FUNCTION OF THE URL AND CHECKSUM -- `haos-<version>-<digest of both>`. It is not
+# decoration. `url` is immutable, so repointing it under an unchanged name is an illegal patch,
+# not an upgrade, and that is not a theoretical concern: writing only `url` and `checksum` is
+# exactly what wedged this bundle in `ErrApplied` for five days with
+#
+#     `admission webhook "validator.harvesterhci.io" denied the request: url cannot be modified`
+#
+# while the live object kept the old `.qcow2.xz` URL, imported to `progress: 99` with
+# `virtualSize: 0`, and the guest sat in `Scheduling` on `WaitForBackingImage`. Deriving the name
+# makes that state unrepresentable: a new artifact is a SIBLING object, so immutability is never
+# tested. The version slug is there for a human reading the Harvester UI; the digest is what makes
+# it correct, and it covers `url` rather than the version alone because the preceding failure
+# changed the host while the version stood still.
 #
 # They point at THIS repository's release rather than upstream, because Longhorn cannot read a
 # compressed source and Home Assistant publishes nothing else. It validates a download with
@@ -44,19 +58,39 @@
 # the class falls back to Longhorn defaults and loses the ssd disk selector, the three replicas
 # and `migratable`, which is what keeps the guest live-migratable during node maintenance.
 #
-# `checksum` is empty because Home Assistant publishes no checksum assets for its release
-# artifacts. Pin it once the URL is final and a real digest exists.
-#
 # UPGRADING HAOS is a NEW OBJECT, never an edit: `url`, `backend` and `backingImageName` are all
-# immutable, so 19.x arrives as a sibling and the VM's imageId annotation and boot-disk
-# storageClassName move to it.
+# immutable, so a new artifact arrives as a sibling and the VM's imageId annotation and boot-disk
+# storageClassName move to it. `smarthome:self_upgrade` writes both ends of that in one commit,
+# because a VM naming a StorageClass that does not exist is rejected outright
+# (`failed to get storage class ...`).
 apiVersion: harvesterhci.io/v1beta1
 kind: VirtualMachineImage
 metadata:
-  name: haos-18-2
+  name: haos-18-2-b0a03560
   namespace: haos
   annotations:
     field.cattle.io/description: Home Assistant OS 18.2
+    # NOT PRUNED ON RENAME, deliberately. Because the name is derived, a new artifact renames this
+    # object, and Helm's answer to a renamed resource is to delete the old one. Harvester refuses
+    # that while a volume still layers on its backing image -- `Cannot delete image ...: being
+    # used by volume ...` -- so without this the next upgrade trades one wedged bundle for
+    # another.
+    #
+    # THE BINDING IS PERMANENT, AND NOTHING FLATTENS IT. A volume carries its base as
+    # `spec.backingImage`, and Longhorn's validator rejects both re-pointing and clearing that
+    # field -- probed against the live webhook, which answers `BackingImage is immutable`.
+    # Longhorn's one merge operation is an export, and that consolidates the base and the deltas
+    # into ANOTHER backing image, so the dependency moves rather than disappearing. A superseded
+    # image therefore has to outlive every volume built on it; delete it by hand once none
+    # reference it, the same deliberate act the boot PVC already requires.
+    #
+    # Which is why the version here is a DELIBERATE pin rather than a tracked one. The live guest
+    # never follows this image anyway -- the annotation naming it is inert once the PVC exists,
+    # `spec.backingImage` cannot move, and Home Assistant OS updates itself over RAUC A/B slots --
+    # so a bump changes only what a COLD START installs, while leaving one more undeletable base
+    # behind. Renovate bumps libs/haos-image/moon.yml and `version_test.py` then fails until a
+    # human moves `release-as` to match, and that friction is what keeps this to one image.
+    helm.sh/resource-policy: keep
   # No labels and no `harvesterhci.io/storageClassName` annotation: the image mutator keeps that
   # annotation in sync with spec.targetStorageClassName itself, and image-type, imageDisplayName
   # and os-type are all populated by the controller once it has inspected the artifact.
@@ -64,8 +98,8 @@ spec:
   backend: backingimage
   # Pins both the Longhorn BackingImage name and, through GetStorageClassName, the per-image
   # StorageClass name. This is what the VM's boot disk references.
-  backingImageName: haos-18-2
-  displayName: haos-os-18.2
+  backingImageName: haos-18-2-b0a03560
+  displayName: haos-os-18.2-b0a03560
   sourceType: download
   url: https://github.com/vgijssel/setup/releases/download/haos-image-18.2.0/haos_ova-18.2.qcow2
   checksum: f4d5071a1f3b5b882a8a18f01b4317b192f47966515606254a4ebe6eab2c723b
