@@ -1,16 +1,23 @@
 # The VM template for the access cluster's `cordium` pool: the nodes Cordium Workspaces run on,
 # two workers at 4 vCPU and 8 GiB with an 80 GiB root disk.
 #
-# ./harvesterconfig-access-cp.yaml explains why there are four of these files and what they share;
+# ./harvesterconfig-access-cp.yaml explains why there are three of these files and what they share;
 # apps/trust/src/cluster/harvesterconfig-trust-pool1.yaml explains the fields.
 #
-# ─── THE ONLY POOL WITH A DIFFERENT SHAPE, AND WHY. ─────────────────────────────────────────
+# ─── THE ONLY POOL WITH A LARGER DISK, AND WHY. ─────────────────────────────────────────────
 # A Cordium Workspace is a development environment: an editor, a language server, a toolchain and
 # whatever the person inside it decides to compile. That is the one workload in this cluster whose
-# demand is set by a human at a keyboard rather than by request volume, so it gets double the CPU,
-# double the memory and double the disk of every other pool, and it gets its own nodes so that a
-# build cannot starve Octelium's Gateways or its control plane. `octelium.com/node-mode-cordium` in
-# ./cluster-access.yaml is the label that confines Workspaces to these two nodes.
+# demand is set by a human at a keyboard rather than by request volume, so it gets double the disk
+# of every other pool and its own nodes, so that a build cannot starve Octelium's Gateways or either
+# control plane. `octelium.com/node-mode-cordium` in ./cluster-access.yaml is what confines
+# Workspaces to these two nodes, and Cordium treats that label as a hard requirement: it schedules a
+# Workspace only onto a node that carries it.
+#
+# THE REVERSE IS NOT TRUE, AND IT CANNOT BE FIXED FROM THIS DIRECTORY. A label repels nothing, so an
+# ordinary pod with no node constraints can still land on these two nodes. Tainting the pool is the
+# wrong fix, because Cordium exposes no way to make a Workspace tolerate it; pinning the workloads
+# that would otherwise drift here, namely Octelium's PostgreSQL and Redis, to the `cp` pool at
+# installation time is the right one.
 #
 # The 80 GiB root disk is about container images, not Workspace data. Workspace volumes are
 # PersistentVolumeClaims served by the Harvester CSI driver, so they do not consume this disk; the

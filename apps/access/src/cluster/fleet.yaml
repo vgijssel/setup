@@ -1,5 +1,5 @@
 # The access guest cluster itself: a `provisioning.cattle.io` Cluster and one HarvesterConfig per
-# machine pool, four of them. Delivered to RANCHER, not to Harvester. The sibling bundle
+# machine pool, three of them. Delivered to RANCHER, not to Harvester. The sibling bundle
 # apps/trust/src/cluster/fleet.yaml carries the full reasoning for every line below: why a
 # provisioning Cluster is a Rancher object and what applying it to Harvester would silently fail to
 # do, why `defaultNamespace` is `fleet-default` even though Fleet ships this through `fleet-local`,
@@ -10,7 +10,7 @@
 # The one thing worth repeating rather than cross-referencing, because it is irreversible.
 # DELETING THIS BUNDLE DELETES THE GUEST CLUSTER. Fleet installs a bundle as a Helm release, so
 # removing the bundle uninstalls the release, and uninstalling a provisioning Cluster destroys all
-# nine VMs, their root disks and the etcd database. `keepResources: true` covers bundle deletion.
+# seven VMs, their root disks and the etcd database. `keepResources: true` covers bundle deletion.
 # A later MOVE of this directory needs `helm.sh/resource-policy: keep` on the objects, shipped in
 # an EARLIER sync than the move.
 #

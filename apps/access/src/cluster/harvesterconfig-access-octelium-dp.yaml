@@ -1,7 +1,7 @@
 # The VM template for the access cluster's `octelium-dp` pool, which holds Octelium's Gateways. Two
 # worker nodes at 2 vCPU and 4 GiB with a 40 GiB root disk.
 #
-# ./harvesterconfig-access-cp.yaml explains why there are four of these files and what they share;
+# ./harvesterconfig-access-cp.yaml explains why there are three of these files and what they share;
 # apps/trust/src/cluster/harvesterconfig-trust-pool1.yaml explains the fields.
 #
 # ─── THESE TWO NODES ARE THE HOUSE'S FRONT DOOR. ────────────────────────────────────────────
@@ -13,10 +13,16 @@
 # and the `octelium.com/gateway-init=true:NoSchedule` taint there keeps ordinary Service pods from
 # being scheduled onto one of these nodes before its Gateway Agent has initialized.
 #
-# The VM is identical to the other two 2 vCPU pools, which is correct: a Gateway forwards packets
-# and terminates WireGuard, both cheap, and nothing it handles is stored. If this pool is the one
-# that runs hot it is bandwidth that did it, so `cpuCount` is the number to raise and `quantity` in
-# ./cluster-access.yaml the better answer, since two Gateways share the load.
+# THIS IS THE SMALLEST POOL IN THE CLUSTER, AND THAT IS CORRECT RATHER THAN AN OVERSIGHT. A Gateway
+# forwards packets and handles WireGuard, both cheap, and nothing it carries is stored on the node.
+# Octelium's documented floor is two vCPUs and 2 GiB of RAM, so this keeps a notch of headroom. If
+# this pool is the one that runs hot it is bandwidth that did it, so `cpuCount` is the number to
+# raise, and `quantity` in ./cluster-access.yaml is the better answer because Gateways share load.
+#
+# WHAT MUST NOT CHANGE IS THE TAINT LIST. The gateway-init taint is a startup gate that Octelium's
+# own Gateway Agent removes, not pool dedication, and it is the only taint key any Octelium
+# component tolerates. Adding a second taint here to keep other workloads off these two nodes makes
+# the Gateways themselves unschedulable. ./cluster-access.yaml carries the full reasoning.
 #
 # NEITHER NODE HOLDS THE PUBLIC ADDRESS. Both sit behind the NAT on a 192.168.22.0/24 address, so
 # Octelium's Gateway Agent has to discover the public address rather than read it off an interface.
