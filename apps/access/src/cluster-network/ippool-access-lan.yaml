@@ -1,0 +1,66 @@
+# The address pool Harvester hands out to the access guest cluster's LoadBalancer Services.
+# 192.168.22.200 to .250, which apps/network/network.md reserves OUTSIDE the VLAN 22 DHCP scope
+# (.100 to .199) for exactly this. Two sources of addresses on one subnet have to be disjoint, and
+# that split is the whole reason the pool is narrower than the subnet.
+#
+# ─── WITHOUT THIS OBJECT, OCTELIUM'S INGRESS NEVER GETS AN ADDRESS. ─────────────────────────
+# `cloud-provider-name: harvester` in ../cluster/cluster-access.yaml makes
+# `harvester-cloud-provider` the guest cluster's load balancer implementation. It does not allocate
+# addresses itself: a LoadBalancer Service in the guest cluster becomes a Harvester `LoadBalancer`
+# object, and Harvester's controller then asks its own IPAM for an address, which it takes from the
+# IPPool whose selector matches. No matching pool means no address, and the Service sits in
+# `<pending>` indefinitely with nothing in the guest cluster to explain why, because the controller
+# doing the allocating runs on the hypervisor.
+#
+# Octelium's ingress is a LoadBalancer Service on TCP 443, and it is the destination the Omada
+# gateway's inbound destination NAT points at. So this pool is on the critical path for every
+# connection that reaches the homelab from the internet, and the address it allocates is the one
+# that destination NAT rule has to name.
+#
+# AN IPPool IS CLUSTER-SCOPED, which is why this file declares no namespace even though it ships in
+# a bundle whose `defaultNamespace` is `access`. It also means the name has to be unique across the
+# whole hypervisor rather than within a namespace, hence `access-lan` rather than `lan`.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ─── THE SCOPE PINS THE GUEST CLUSTER AND WILDCARDS THE REST, DELIBERATELY. ─────────────────
+# `scope` is a match list over three fields: the Harvester project, the Harvester namespace and the
+# guest cluster name. Pinning `guestCluster: access` is already exact, since there is one pool per
+# guest cluster and the two clusters' pools cannot collide.
+#
+# `project` and `namespace` are wildcards rather than `access` because a narrower match here can
+# only turn a working allocation into a silent pending Service. The `access` namespace in
+# ./namespace-access.yaml belongs to NO Rancher project, so there is no project name that would be
+# correct to write, and `"*"` is the documented form for "any" in this field. Harvester's own
+# default-pool example wildcards all three.
+#
+# `selector.network`, which would additionally constrain the pool to VMs attached to
+# `access/lan-access`, is deliberately NOT set. It would be a second condition that has to match
+# for an address to be issued, and its only benefit is restating something the guest cluster name
+# already implies, because every node in the access cluster is on that one network, by
+# ../cluster/harvesterconfig-access-cp.yaml and its three siblings.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# `gateway` is declared because the allocated address is configured on a Harvester-side load
+# balancer that has to route replies off the subnet. It is the same .1 the VLAN 22 DHCP scope hands
+# out, and it only answers once VLAN 22 exists in Omada and is tagged onto the Harvester LAGs,
+# the same precondition as ./networkattachmentdefinition-lan-access.yaml, and the same inert
+# failure mode until then.
+#
+# NO `priority`. It breaks ties between pools whose selectors both match, and these two pools are
+# disjoint by guest cluster.
+apiVersion: loadbalancer.harvesterhci.io/v1beta1
+kind: IPPool
+metadata:
+  name: access-lan
+spec:
+  description: LoadBalancer addresses for the access guest cluster on VLAN 22
+  ranges:
+    - subnet: 192.168.22.0/24
+      rangeStart: 192.168.22.200
+      rangeEnd: 192.168.22.250
+      gateway: 192.168.22.1
+  selector:
+    scope:
+      - guestCluster: access
+        namespace: "*"
+        project: "*"

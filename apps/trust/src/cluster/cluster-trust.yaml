@@ -32,13 +32,21 @@
 # has to be a fact in git: an RKE2 upgrade re-provisions every node in the pool and is a thing to
 # schedule, not to inherit from an upstream release.
 #
-# ─── WHAT "DISABLE TRAEFIK" BECAME. ─────────────────────────────────────────────────────────
-# RKE2 bundles no Traefik; that is K3s. RKE2's equivalent is `rke2-ingress-nginx`, and it is the
-# one turned off below. The intent is the same either way: no bundled ingress controller claiming
-# host ports 80 and 443 on every node. The access cluster fronts traffic with Octelium's own
-# ingress, and this cluster publishes OpenBao and Authentik on their own LoadBalancer addresses
-# out of the VLAN 21 range that apps/network/network.md reserves. `disable` is editable later, so
-# turning the controller back on is a commit rather than a rebuild.
+# ─── "DISABLE TRAEFIK" IS `ingress-controller: [none]`, NOT A `disable` ENTRY. ───────────────
+# RKE2 used to bundle no Traefik, which was K3s, and the way to turn RKE2's ingress off was
+# `disable: [rke2-ingress-nginx]`. Both halves of that stopped being true. Starting with v1.36,
+# which is the version pinned earlier, Traefik IS RKE2's default ingress controller, and ingress is
+# selected by its own `ingress-controller` key whose accepted values are `none`, `traefik` and
+# `ingress-nginx`. The `disable` key's accepted values no longer include ANY ingress chart, so
+# `disable: [rke2-ingress-nginx]` on v1.36 matches nothing, fails silently, and leaves Traefik
+# running. An option that is ignored rather than rejected is the worst kind, which is why this is
+# spelled out in both clusters rather than left as an idiom.
+#
+# The intent is unchanged: no bundled ingress controller claiming host ports 80 and 443 on every
+# node. The access cluster fronts traffic with Octelium's own ingress, and this cluster publishes
+# OpenBao and Authentik on their own LoadBalancer addresses out of the VLAN 21 range that
+# apps/network/network.md reserves. The key is editable later, so turning a controller back on is a
+# commit rather than a rebuild.
 #
 # The other bundled charts stay: `rke2-coredns` is cluster DNS, and `rke2-metrics-server` backs
 # `kubectl top` and any HorizontalPodAutoscaler. `rke2-snapshot-controller` also stays, because
@@ -124,8 +132,8 @@ spec:
       snapshotScheduleCron: 0 */5 * * *
     machineGlobalConfig:
       cni: cilium
-      disable:
-        - rke2-ingress-nginx
+      ingress-controller:
+        - none
       kube-apiserver-arg:
         - service-account-issuer=https://kubernetes.trust.lan.blueora.ng
     machineSelectorConfig:

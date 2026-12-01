@@ -12,6 +12,7 @@ tags:
 
 # No tasks yet. This project holds the cluster's declaration and its prerequisites, delivered by
 # Fleet to two different places: src/cluster-network and src/node-image go to HARVESTER (the
-# namespace, the VLAN 21 VM network, and the node OS image), while src/cluster goes to RANCHER,
+# namespace, the VLAN 21 VM network, the LoadBalancer address pool, and the node OS image), while
+# src/cluster goes to RANCHER,
 # which is what provisions the VMs. OpenBao and Authentik, the workloads this cluster exists for,
 # are not here yet; they still live in apps/secret, which this project replaces.

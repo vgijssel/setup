@@ -12,6 +12,8 @@ tags:
 
 # No tasks yet. This project holds the cluster's declaration and its prerequisites, delivered by
 # Fleet to two different places: src/cluster-network and src/node-image go to HARVESTER (the
-# namespace, the VLAN 22 VM network, and the node OS image), while src/cluster goes to RANCHER,
-# which is what provisions the VMs. Octelium and Cordium, the workloads this cluster exists for,
-# are not here yet.
+# namespace, the VLAN 22 VM network, the LoadBalancer address pool, and the node OS image), while
+# src/cluster goes to RANCHER, which is what provisions the nine VMs across four machine pools.
+# Octelium and Cordium, the workloads this cluster exists for, are not here yet; `octops` is an
+# imperative installer, so what src/cluster declares is the pool layout and node labels they
+# require, not the installation itself.

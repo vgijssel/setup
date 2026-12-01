@@ -1,0 +1,47 @@
+# The VM template for the access cluster's `octelium-dp` pool, which holds Octelium's Gateways. Two
+# worker nodes at 2 vCPU and 4 GiB with a 40 GiB root disk.
+#
+# ./harvesterconfig-access-cp.yaml explains why there are four of these files and what they share;
+# apps/trust/src/cluster/harvesterconfig-trust-pool1.yaml explains the fields.
+#
+# ─── THESE TWO NODES ARE THE HOUSE'S FRONT DOOR. ────────────────────────────────────────────
+# Everything that reaches this homelab from the internet arrives here. apps/network/network.md maps
+# the inbound destination NAT on VLAN 22 to exactly two ports, TCP 443 and UDP 53820, and both
+# arrive at the Octelium data plane: the first on its ingress LoadBalancer, the second on the
+# WireGuard listener its Gateways run. The `octelium.com/node-mode-dataplane` label in
+# ./cluster-access.yaml is what decides that those Gateways land on these nodes and nowhere else,
+# and the `octelium.com/gateway-init=true:NoSchedule` taint there keeps ordinary Service pods from
+# being scheduled onto one of these nodes before its Gateway Agent has initialized.
+#
+# The VM is identical to the other two 2 vCPU pools, which is correct: a Gateway forwards packets
+# and terminates WireGuard, both cheap, and nothing it handles is stored. If this pool is the one
+# that runs hot it is bandwidth that did it, so `cpuCount` is the number to raise and `quantity` in
+# ./cluster-access.yaml the better answer, since two Gateways share the load.
+#
+# NEITHER NODE HOLDS THE PUBLIC ADDRESS. Both sit behind the NAT on a 192.168.22.0/24 address, so
+# Octelium's Gateway Agent has to discover the public address rather than read it off an interface.
+# Where that discovery gets it wrong the override is the `octelium.com/override-gw-ip` ANNOTATION on
+# the node, and an annotation is not something a machine pool can set, since it is applied to the
+# node after it joins, which is why it is not in this file.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+apiVersion: rke-machine-config.cattle.io/v1
+kind: HarvesterConfig
+metadata:
+  name: nc-access-octelium-dp
+  namespace: fleet-default
+cpuCount: "2"
+memorySize: "4"
+diskInfo: '{"disks":[{"imageName":"access/node-ubuntu-2404","bootOrder":1,"size":40,"bus":"virtio"}]}'
+networkInfo: '{"interfaces":[{"networkName":"access/lan-access","model":"virtio"}]}'
+sshUser: ubuntu
+vmNamespace: access
+userData: |
+  #cloud-config
+  package_update: true
+  packages:
+    - qemu-guest-agent
+  runcmd:
+    - - systemctl
+      - enable
+      - "--now"
+      - qemu-guest-agent.service

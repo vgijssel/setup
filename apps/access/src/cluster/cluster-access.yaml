@@ -1,54 +1,142 @@
-# The access guest cluster. Three Harvester VMs on VLAN 22, each carrying etcd, the control plane
-# and workloads, running RKE2 with Cilium. This is the cluster earmarked for Octelium and Cordium:
-# the only one reachable from outside the house, and the one that must never hold an OpenBao
-# credential, because access → trust is deny-all and OpenBao is forwarded through a reverse tunnel
-# rather than dialled.
+# The access guest cluster: nine Harvester VMs on VLAN 22 in four machine pools, running RKE2 with
+# Multus over Cilium. This is the cluster earmarked for Octelium and Cordium, the only one
+# reachable from outside the house, and the one that must never hold an OpenBao credential.
 #
-# EVERY STRUCTURAL DECISION BELOW IS DOCUMENTED ON THE SIBLING,
+# ─── THE POOL LAYOUT IS OCTELIUM'S NODE MODES, ONE POOL EACH. ───────────────────────────────
+# Octelium does not scale by replica count alone. It splits its own components across nodes by
+# LABEL, and Cordium adds a third label for the nodes its Workspaces are allowed to land on. A
+# label is a property of a node, and under Rancher the only durable way to give a node a label is
+# the pool it was created from, so "which Octelium role" and "which machine pool" have to be the
+# same question.
+#
+# | Pool          | Kubernetes roles      | Count | Each         | Node label                             |
+# |---------------|-----------------------|-------|--------------|----------------------------------------|
+# | `cp`          | etcd + control plane  | 3     | 2 vCPU 4 GiB | none                                   |
+# | `octelium-cp` | worker                | 2     | 2 vCPU 4 GiB | `octelium.com/node-mode-controlplane`  |
+# | `octelium-dp` | worker                | 2     | 2 vCPU 4 GiB | `octelium.com/node-mode-dataplane`     |
+# | `cordium`     | worker                | 2     | 4 vCPU 8 GiB | `octelium.com/node-mode-cordium`       |
+#
+# Each label carries an EMPTY VALUE, written `""`, because that is what Octelium's own
+# instructions produce: `kubectl label nodes <node> octelium.com/node-mode-dataplane=` sets the key
+# with an empty string rather than setting no value. Octelium selects on the key, so the value is
+# irrelevant, but a label with a non-empty value here would still be a gratuitous difference from
+# every example in its documentation.
+#
+# `octelium.com/node-mode-controlplane` IS NOT THE KUBERNETES CONTROL PLANE. Octelium's control
+# plane is its own set of components, and its documentation is explicit that the node holding them
+# is "an ordinary Kubernetes worker node." That is why `octelium-cp` carries `workerRole` and the
+# `cp` pool carries no Octelium label at all. Octelium's control plane must not land on the nodes
+# running etcd, where it would contend for the same disk, and RKE2 keeps it off them anyway by
+# tainting an etcd-and-control-plane-only node `CriticalAddonsOnly`.
+#
+# Three pools rather than one is also what makes the DMZ property enforceable. Only `octelium-dp`
+# needs to receive traffic from the internet, so only those two nodes are the ones the destination
+# NAT in apps/network/network.md points at. Collapsing the pools would make every node in the
+# cluster an inbound target.
+#
+# WHY TWO OF EACH WORKER POOL AND THREE CONTROL-PLANE NODES. Three etcd members is the smallest
+# count that survives losing one. Two is the smallest count that survives losing one for anything
+# stateless, and all three worker pools are, namely Octelium's Gateways, its control plane, and
+# Cordium's Workspace hosts. Octelium's own documented floor is two vCPUs and 2 GiB of RAM per node,
+# so 2 vCPU and 4 GiB has one notch of headroom everywhere except Cordium, whose Workspaces are
+# development containers and get 4 vCPU and 8 GiB.
+#
+# Total: 22 vCPU and 44 GiB across nine VMs. Measured against the hypervisor, that is comfortable
+# of three nodes of 12 vCPU and 62 GiB, with CPU overcommit at 1000% and memory at 150%, so the
+# binding constraint is memory at 44 GiB of a 279 GiB allowance. Growing a pool is `quantity` here.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ─── THE GATEWAY-INIT TAINT, AND WHY IT IS SAFE TO SHIP A NoSchedule TAINT. ─────────────────
+# `octelium-dp` carries `octelium.com/gateway-init=true:NoSchedule`, which Octelium recommends on
+# every data-plane node. Its purpose is to keep Service pods from being scheduled onto a freshly
+# created data-plane node before that node's Gateway Agent has initialized, which matters precisely
+# when a pool is scaled at runtime, the case this layout is built for.
+#
+# It does not deadlock, and the reason is worth stating because a NoSchedule taint in git usually
+# does. The taint is removed by the Gateway Agent once it has initialized, and RKE2 applies a pool
+# taint through the kubelet at REGISTRATION only, not continuously. So the taint gates the window
+# between a node joining and its Gateway Agent being ready, then goes away, and Rancher does not
+# put it back on a running node. A node that stays tainted is therefore a real signal: its Gateway
+# Agent never came up.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ─── `ingress-controller: [none]` IS WHAT "DISABLE TRAEFIK" ACTUALLY REQUIRES ON v1.36. ─────
+# RKE2 used to bundle no Traefik, which was K3s, and the way to turn its ingress off was
+# `disable: [rke2-ingress-nginx]`. Both halves of that stopped being true. Starting with v1.36,
+# which is the version pinned below, Traefik IS RKE2's default ingress controller, and ingress is
+# selected by its own `ingress-controller` key whose accepted values are `none`, `traefik` and
+# `ingress-nginx`. The `disable` key's accepted values no longer include ANY ingress chart, so
+# `disable: [rke2-ingress-nginx]` on v1.36 matches nothing, fails silently, and leaves Traefik
+# running. An option that is ignored rather than rejected is the worst kind, so the literal reading
+# of the request is both what was asked for and the only thing that works here.
+#
+# Turning it off is not housekeeping on this cluster. Octelium IS the ingress: it terminates the
+# inbound connections VLAN 22 receives by destination NAT and decides, per identity, what they may
+# reach. A bundled controller claiming host ports 80 and 443 on all nine nodes would collide with
+# that and would be a second, unauthenticated way in.
+#
+# `rke2-coredns`, `rke2-metrics-server` and `rke2-snapshot-controller` all stay. The last one is
+# not optional here, because Cordium's pre-builds and WorkspaceSnapshots are `VolumeSnapshot`
+# objects, and
+# without the snapshot controller Cordium installs and runs but those two features are unavailable.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ─── MULTUS IS A HARD OCTELIUM REQUIREMENT, AND RKE2 ALREADY SHIPS EVERY PIECE. ─────────────
+# Octelium's Gateway Agent writes a NetworkAttachmentDefinition for the extra interface its Vigil
+# pods need, so Multus has to be present. RKE2 enables it as a meta-plugin by putting `multus`
+# FIRST in the `cni` list, ahead of the primary plugin. The order is load-bearing, and Multus
+# cannot run alone.
+#
+# Three things that would otherwise need work on this cluster are already true, and were verified
+# on a live RKE2 node rather than assumed:
+#   - the CNI config directory is `/etc/cni/net.d`, which is exactly where Octelium expects to
+#     write, so `OCTELIUM_CNI_CONF_DIR` does NOT need overriding at install time;
+#   - `/opt/cni/bin` already contains `bridge` and `host-local`, the two plugins Octelium names as
+#     prerequisites, because RKE2 deploys the containernetworking plugin set along with Multus;
+#   - no Whereabouts and no DHCP IPAM daemonset is needed, since Octelium's attachment uses
+#     `host-local`.
+#
+# `rke2-cilium`'s `cni.exclusive: false` is set because Octelium requires Cilium to run as a
+# non-exclusive CNI; an exclusive Cilium removes other plugins' configuration from the conf
+# directory, which would delete Octelium's attachment. RKE2 stopped requiring this to be set by
+# hand in its November 2025 releases, so on v1.36 it is already handled. It is declared anyway
+# because it is the documented requirement of the thing being installed, and a value that agrees
+# with the default costs nothing while a missing one costs an afternoon.
+#
+# Switching the primary CNI later is NOT possible, because RKE2 does not support changing the CNI
+# plugin,
+# its backend, or the cluster and service CIDRs on a running cluster.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# EVERY REMAINING STRUCTURAL DECISION IS DOCUMENTED ON THE SIBLING,
 # apps/trust/src/cluster/cluster-trust.yaml: the out-of-band Harvester cloud credential and the
-# exact recipe that creates it, why `kubernetesVersion` is pinned to a version rather than a
-# channel, what the request to turn Traefik off became and which bundled charts stay, why
+# recipe that creates it, why `kubernetesVersion` is pinned to a version rather than a channel, why
 # `cloud-provider-name: harvester` is immutable and decides whether this cluster has storage at
 # all, why `service-account-issuer` can only be set at creation time, and why the pod and service
-# CIDRs are left at the RKE2 defaults. Read it before editing this file; the two are intended to
-# stay structurally identical so that a difference between them is always deliberate.
+# CIDRs are left at the RKE2 defaults. The two files are intended to stay structurally identical
+# wherever this one has no Octelium-specific reason to differ.
 #
-# The deliberate differences are exactly five: the object name, the description, the cloud
-# provider's `clusterName`, the service account issuer hostname, and the `machineConfigRef` target.
+# BOTH CLUSTERS SHARE ONE CLOUD CREDENTIAL, AND THAT IS NOT A HOLE IN THE TRUST BOUNDARY. The
+# credential is a kubeconfig for the hypervisor held by RANCHER and used by Rancher's machine
+# controllers to create VMs; it never reaches a guest node and no workload here can read it. What
+# this cluster does receive from it is the far narrower cloud-provider config RKE2 writes to each
+# node, a token scoped to the `access` namespace on Harvester.
 #
-# ─── THE TWO CLUSTERS SHARE ONE CLOUD CREDENTIAL, AND THAT IS NOT A TRUST BOUNDARY HOLE. ─────
-# Both reference `cattle-global-data:harvester`. The credential is a kubeconfig for the hypervisor
-# held by RANCHER, used by Rancher's machine controllers to create VMs; it is never placed on a
-# guest node and no workload in this cluster can read it. What this cluster does receive from it is
-# the far narrower cloud-provider config RKE2 writes to
-# /var/lib/rancher/rke2/etc/config-files/cloud-provider-config, which is a token scoped to the
-# `access` namespace on Harvester. A second credential would therefore separate nothing that is
-# not already separate, and would add a second standing hypervisor credential to rotate.
-# ────────────────────────────────────────────────────────────────────────────────────────────
-#
-# ─── NO INGRESS CONTROLLER, AND HERE THAT IS THE POINT RATHER THAN A SIDE EFFECT. ───────────
-# `rke2-ingress-nginx` is turned off, as asked. On this cluster Octelium is the ingress: it
-# terminates the inbound connections that VLAN 22 receives by destination NAT and decides, per
-# identity, what they may reach. A bundled nginx claiming host ports 80 and 443 on all three nodes
-# would collide with that and would be a second, unauthenticated way in. Re-enabling it is a
-# commit, and should be a considered one.
-# ────────────────────────────────────────────────────────────────────────────────────────────
-#
-# `service-account-issuer` is `https://kubernetes.access.lan.blueora.ng`, which differs from the
-# trust cluster's only in the hostname, and that difference is the reason the flag is set at all:
-# at RKE2's default both clusters would mint tokens claiming the identical issuer, and a validator
-# holding both clusters' keys could not tell a token from the DMZ apart from a token from the root
-# of trust. For this pair that is the difference between a boundary and the appearance of one. The
-# hostname does not resolve and does not need to; tokens are validated against pinned keys.
-#
-# `machinePools` is one pool of three all-role nodes, matching the trust side. Octelium's data
-# plane wants more room than 2 vCPU and 4 GiB once it carries real traffic; growing it is
-# `quantity` here, or a worker-only pool with its own HarvesterConfig.
-#
-# `etcd` snapshots are LOCAL, on each etcd node, and this cluster has no S3 counterpart to the
-# OpenBao raft snapshots that protect the trust side. Most of what lives here is reconstructible
-# from git; the part that is not is Octelium's own issued identities, which is worth revisiting
-# once that is deployed rather than now.
+# WHAT THIS MANIFEST CANNOT DO. `octops init` is an imperative installer, and the Octelium Cluster
+# it builds is not a set of manifests this repo can declare. What is declared here is every
+# property of the Kubernetes cluster that has to be right BEFORE that command runs, because most of
+# them cannot be changed afterwards. Still outside git, in order:
+#   1. the Harvester cloud credential, by hand, once;
+#   2. VLAN 22 in Omada, with the destination NAT for TCP 443 and UDP 53820 and a DDNS name for the
+#      cluster domain, per apps/network/network.md;
+#   3. PostgreSQL and Redis, which Octelium requires as its primary and secondary stores. Their
+#      credentials belong in the Bootstrap file, which is a secret and so is also not in git;
+#   4. `octops init <domain> --bootstrap <file>`, then `octops install-package <domain> --package
+#      cordium`.
+# Data-plane nodes additionally sit behind the NAT rather than holding the public address, so the
+# Gateway Agent's public-address discovery is what has to resolve correctly; the
+# `octelium.com/override-gw-ip` node annotation is the override for when it does not, and a node
+# annotation is not something a machine pool can set.
 apiVersion: provisioning.cattle.io/v1
 kind: Cluster
 metadata:
@@ -66,13 +154,19 @@ spec:
         global:
           cattle:
             clusterName: access
+      rke2-cilium:
+        cni:
+          exclusive: false
     etcd:
       snapshotRetention: 5
       snapshotScheduleCron: 0 */5 * * *
     machineGlobalConfig:
-      cni: cilium
-      disable:
-        - rke2-ingress-nginx
+      # `multus` MUST come first; it is a meta-plugin and cannot be the primary.
+      cni:
+        - multus
+        - cilium
+      ingress-controller:
+        - none
       kube-apiserver-arg:
         - service-account-issuer=https://kubernetes.access.lan.blueora.ng
     machineSelectorConfig:
@@ -80,11 +174,47 @@ spec:
           cloud-provider-name: harvester
           protect-kernel-defaults: false
     machinePools:
-      - name: pool1
+      # Kubernetes control plane and etcd. No Octelium label, because RKE2 taints an
+      # etcd-and-control-plane-only node `CriticalAddonsOnly`, which is what keeps Octelium off it.
+      # `workerRole` is OMITTED rather than set to `false`, because `false` is the zero value and is
+      # dropped when Rancher stores the object, which would leave Fleet reporting drift forever.
+      - name: cp
         quantity: 3
         etcdRole: true
         controlPlaneRole: true
-        workerRole: true
         machineConfigRef:
           kind: HarvesterConfig
-          name: nc-access-pool1
+          name: nc-access-cp
+      # Octelium's own control plane. Ordinary workers as far as Kubernetes is concerned.
+      - name: octelium-cp
+        quantity: 2
+        workerRole: true
+        labels:
+          octelium.com/node-mode-controlplane: ""
+        machineConfigRef:
+          kind: HarvesterConfig
+          name: nc-access-octelium-cp
+      # Octelium's Gateways. These are the only nodes the inbound destination NAT reaches, and the
+      # only ones running WireGuard on UDP 53820.
+      - name: octelium-dp
+        quantity: 2
+        workerRole: true
+        labels:
+          octelium.com/node-mode-dataplane: ""
+        taints:
+          - key: octelium.com/gateway-init
+            value: "true"
+            effect: NoSchedule
+        machineConfigRef:
+          kind: HarvesterConfig
+          name: nc-access-octelium-dp
+      # Cordium Workspaces. Deliberately separate so a Workspace cannot land beside Octelium's
+      # control plane or its Gateways.
+      - name: cordium
+        quantity: 2
+        workerRole: true
+        labels:
+          octelium.com/node-mode-cordium: ""
+        machineConfigRef:
+          kind: HarvesterConfig
+          name: nc-access-cordium

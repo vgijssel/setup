@@ -1,0 +1,36 @@
+# The address pool Harvester hands out to the trust guest cluster's LoadBalancer Services.
+# 192.168.21.200 to .250, which apps/network/network.md reserves OUTSIDE the VLAN 21 DHCP scope
+# (.100 to .199) for exactly this.
+#
+# The sibling apps/access/src/cluster-network/ippool-access-lan.yaml carries the full reasoning and
+# is worth reading before changing anything here: why `harvester-cloud-provider` cannot allocate an
+# address without a matching pool and how that failure presents, why an IPPool is cluster-scoped and
+# therefore needs a cluster-unique name, why `scope` pins the guest cluster but wildcards the
+# project and namespace, why `selector.network` is deliberately left out, and why there is no
+# `priority`.
+#
+# WHAT THIS POOL IS FOR. ../cluster/cluster-trust.yaml turns off RKE2's bundled ingress controller,
+# so OpenBao and Authentik are published on LoadBalancer addresses out of this range rather than
+# through a shared ingress on the nodes' host ports. That makes the pool a prerequisite for this
+# cluster being reachable at all, including by the Octelium reverse tunnel that is the access
+# cluster's only route to OpenBao.
+#
+# A LoadBalancer address here is reachable from the home VLANs through the Omada gateway and, unlike
+# VLAN 22, receives NO inbound destination NAT. VLAN 21 is egress-only from the internet's point of
+# view; the ACL that governs what may reach these addresses is in apps/network/network.md.
+apiVersion: loadbalancer.harvesterhci.io/v1beta1
+kind: IPPool
+metadata:
+  name: trust-lan
+spec:
+  description: LoadBalancer addresses for the trust guest cluster on VLAN 21
+  ranges:
+    - subnet: 192.168.21.0/24
+      rangeStart: 192.168.21.200
+      rangeEnd: 192.168.21.250
+      gateway: 192.168.21.1
+  selector:
+    scope:
+      - guestCluster: trust
+        namespace: "*"
+        project: "*"

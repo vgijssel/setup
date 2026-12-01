@@ -1,0 +1,50 @@
+# The VM template for the access cluster's `cordium` pool: the nodes Cordium Workspaces run on,
+# two workers at 4 vCPU and 8 GiB with an 80 GiB root disk.
+#
+# ./harvesterconfig-access-cp.yaml explains why there are four of these files and what they share;
+# apps/trust/src/cluster/harvesterconfig-trust-pool1.yaml explains the fields.
+#
+# ─── THE ONLY POOL WITH A DIFFERENT SHAPE, AND WHY. ─────────────────────────────────────────
+# A Cordium Workspace is a development environment: an editor, a language server, a toolchain and
+# whatever the person inside it decides to compile. That is the one workload in this cluster whose
+# demand is set by a human at a keyboard rather than by request volume, so it gets double the CPU,
+# double the memory and double the disk of every other pool, and it gets its own nodes so that a
+# build cannot starve Octelium's Gateways or its control plane. `octelium.com/node-mode-cordium` in
+# ./cluster-access.yaml is the label that confines Workspaces to these two nodes.
+#
+# The 80 GiB root disk is about container images, not Workspace data. Workspace volumes are
+# PersistentVolumeClaims served by the Harvester CSI driver, so they do not consume this disk; the
+# devcontainer images do, and they are large. Workspace storage itself needs a dynamic
+# ReadWriteOnce StorageClass, which `cloud-provider-name: harvester` provides.
+#
+# TWO NODES IS THE MINIMUM AND ALSO THE FIRST PLACE TO GROW. Each running Workspace is pinned to the
+# node holding its volume, so this pool's capacity is Workspaces, not replicas. Raise `quantity` in
+# ./cluster-access.yaml before raising anything here.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# CGROUP V2 IS A CORDIUM REQUIREMENT, which is the second reason the OS image is pinned to Ubuntu
+# 24.04 and not something older: 24.04 is cgroup-v2-only by default. Cordium's pre-builds and
+# WorkspaceSnapshots additionally need a VolumeSnapshotClass in the guest cluster, which is why
+# ./cluster-access.yaml leaves `rke2-snapshot-controller` turned on. Without the snapshot class
+# Cordium still installs and Workspaces still run, and those two features are simply unavailable.
+apiVersion: rke-machine-config.cattle.io/v1
+kind: HarvesterConfig
+metadata:
+  name: nc-access-cordium
+  namespace: fleet-default
+cpuCount: "4"
+memorySize: "8"
+diskInfo: '{"disks":[{"imageName":"access/node-ubuntu-2404","bootOrder":1,"size":80,"bus":"virtio"}]}'
+networkInfo: '{"interfaces":[{"networkName":"access/lan-access","model":"virtio"}]}'
+sshUser: ubuntu
+vmNamespace: access
+userData: |
+  #cloud-config
+  package_update: true
+  packages:
+    - qemu-guest-agent
+  runcmd:
+    - - systemctl
+      - enable
+      - "--now"
+      - qemu-guest-agent.service
