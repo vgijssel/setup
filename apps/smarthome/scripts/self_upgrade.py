@@ -50,7 +50,7 @@ load-bearing: with release-please's default `@` separator the URL carries a perc
 WHY THE CHECKSUM COMES FROM THE SAME FILE. Harvester validates the downloaded image against
 `spec.checksum`, so the value has to describe the exact bytes that were published. Only the build
 has seen them. Computing it here would mean downloading a gibibyte to learn something the build
-already knew.
+already knew. It is a SHA512 -- see CHECKSUM_RE, which refuses anything Longhorn would.
 
 WHY BOTH BUNDLES ARE WRITTEN TOGETHER. The per-image StorageClass is named after the image, and
 the VM's `volumeClaimTemplates` annotation names that class. Leaving the VM behind is not a
@@ -92,6 +92,16 @@ DIGEST_LENGTH = 8
 # matching the shape _versions.py enforces -- `18.5.rc1` is not a thing that can be pinned.
 ASSET_RE = re.compile(r"/haos_ova-(\d+\.\d+)\.qcow2$")
 
+# A SHA512 and nothing else. Harvester hands `spec.checksum` straight to the Longhorn BackingImage,
+# and longhorn-manager's webhook takes a 128-character hex digest or an empty string -- probed
+# against the live v1.12.2 webhook, which rejects 64 and 127 characters alike with
+# `invalid checksum <value>`. Harvester does NOT check the format, so a wrong one is accepted by
+# the API and refused a layer down: the image stays `Initialized=False`, no BackingImage is ever
+# created, and the only sign is a condition on the image. A SHA256 pinned here did exactly that on
+# 2026-12-01, which is why the shape is asserted before anything is written rather than after
+# Harvester has been asked to store it.
+CHECKSUM_RE = re.compile(r"\A[0-9a-f]{128}\Z")
+
 
 class ManifestError(RuntimeError):
     """A manifest or the pin does not have the shape this script requires."""
@@ -114,6 +124,16 @@ def identity(url: str, checksum: str) -> dict[str, str]:
             "  The url must end in /haos_ova-<major>.<minor>.qcow2, which is upstream's own\n"
             "  filename minus the .xz. The name is derived from it, so an unrecognised url\n"
             "  cannot be named."
+        )
+    if not CHECKSUM_RE.match(checksum):
+        raise ManifestError(
+            f"{checksum!r} is not a SHA512.\n"
+            "  Longhorn's BackingImage validator takes 128 lowercase hex characters and refuses\n"
+            "  anything else, so pinning this would leave the image at Initialized=False with no\n"
+            "  backing image and no error anywhere a human looks. haos-image:build writes the\n"
+            "  digest as `sha512` in dist/pin.json; a stale pin.json from an older build still\n"
+            "  carrying `sha256` is the likely cause -- delete libs/haos-image/dist/pin.json and\n"
+            "  re-run `moon run haos-image:build`."
         )
     upstream = match.group(1)
     digest = hashlib.sha256(f"{url}\n{checksum}".encode()).hexdigest()[:DIGEST_LENGTH]
@@ -239,7 +259,7 @@ def write() -> int:
             "  `moon run haos-image:build` first, or check that the dependency is still declared."
         )
     pin = json.loads(PIN.read_text())
-    missing = [key for key in ("url", "sha256", "tag") if not pin.get(key)]
+    missing = [key for key in ("url", "sha512", "tag") if not pin.get(key)]
     if missing:
         raise ManifestError(
             f"{PIN} is missing {', '.join(missing)}.\n"
@@ -247,7 +267,7 @@ def write() -> int:
             "  `moon run haos-image:build`."
         )
 
-    url, checksum = pin["url"], pin["sha256"]
+    url, checksum = pin["url"], pin["sha512"]
     derived = identity(url, checksum)
     # BOTH new contents are built before EITHER is written, so a failure reading or rewriting the
     # second manifest cannot leave the first one already changed. Fleet cannot share a value

@@ -101,7 +101,7 @@ metadata:
   name: haos
   namespace: haos
   annotations:
-    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"haos-boot","annotations":{"harvesterhci.io/imageId":"haos/haos-18-2-b0a03560"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"32Gi"}},"volumeMode":"Block","storageClassName":"haos-18-2-b0a03560"}}]'
+    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"haos-boot","annotations":{"harvesterhci.io/imageId":"haos/haos-18-2-6ec44d53"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"32Gi"}},"volumeMode":"Block","storageClassName":"haos-18-2-6ec44d53"}}]'
   labels:
     harvesterhci.io/os: linux
 spec:

@@ -66,7 +66,7 @@
 apiVersion: harvesterhci.io/v1beta1
 kind: VirtualMachineImage
 metadata:
-  name: haos-18-2-b0a03560
+  name: haos-18-2-6ec44d53
   namespace: haos
   annotations:
     field.cattle.io/description: Home Assistant OS 18.2
@@ -98,11 +98,16 @@ spec:
   backend: backingimage
   # Pins both the Longhorn BackingImage name and, through GetStorageClassName, the per-image
   # StorageClass name. This is what the VM's boot disk references.
-  backingImageName: haos-18-2-b0a03560
-  displayName: haos-os-18.2-b0a03560
+  backingImageName: haos-18-2-6ec44d53
+  displayName: haos-os-18.2-6ec44d53
   sourceType: download
   url: https://github.com/vgijssel/setup/releases/download/haos-image-18.2.0/haos_ova-18.2.qcow2
-  checksum: f4d5071a1f3b5b882a8a18f01b4317b192f47966515606254a4ebe6eab2c723b
+  # A SHA512, and Harvester does NOT tell you when it is not. This field is passed through to the
+  # Longhorn BackingImage, whose webhook takes 128 hex characters or nothing; Harvester's own
+  # validator checks no format, so a SHA256 here is stored happily and then refused one layer down.
+  # The image stalls at `Initialized=False` with no backing image, no volume and no event -- only a
+  # condition on this object saying `invalid checksum`. Measured 2026-12-01.
+  checksum: 600928dc462a246d692efcb1b64193a038d80bebb585c8b993e2443c71e27ea2399c6b93b0f36b83cd2aab983a6c27b9e2412dac99bdc60fc2537f565cf9aed9
   targetStorageClassName: longhorn-ssd
   storageClassParameters:
     diskSelector: ssd
