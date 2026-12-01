@@ -1,0 +1,37 @@
+# The access guest cluster itself: a `provisioning.cattle.io` Cluster and the HarvesterConfig its
+# machine pool points at. Delivered to RANCHER, not to Harvester. The sibling bundle
+# apps/trust/src/cluster/fleet.yaml carries the full reasoning for every line below: why a
+# provisioning Cluster is a Rancher object and what applying it to Harvester would silently fail to
+# do, why `defaultNamespace` is `fleet-default` even though Fleet ships this through `fleet-local`,
+# why there is no dependsOn on the Harvester-side prerequisites and what makes that safe, what
+# `keepResources` does and does not protect against, and why neither `helm.takeOwnership` nor
+# `diff.comparePatches` nor `ignore.conditions` appears.
+#
+# The one thing worth repeating rather than cross-referencing, because it is irreversible.
+# DELETING THIS BUNDLE DELETES THE GUEST CLUSTER. Fleet installs a bundle as a Helm release, so
+# removing the bundle uninstalls the release, and uninstalling a provisioning Cluster destroys
+# three VMs, their root disks and the etcd database. `keepResources: true` covers bundle deletion.
+# A later MOVE of this directory needs `helm.sh/resource-policy: keep` on the objects, shipped in
+# an EARLIER sync than the move.
+#
+# correctDrift is on for this GitRepo: a pool scaled or resized in the Rancher UI is reverted
+# within the minute. Node count, CPU, memory, disk, and Kubernetes version change HERE.
+labels:
+  fleet.blueora.ng/bundle: access-cluster
+defaultNamespace: fleet-default
+keepResources: true
+helm:
+  releaseName: access-cluster
+# rancher-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends
+# its own catch-all target. The terminal doNotDeploy entry below is what restricts this.
+targetCustomizations:
+  - name: rancher
+    clusterSelector:
+      matchLabels:
+        cluster.blueora.ng/name: rancher
+  # Terminal catch-all. Targets are first-match-wins and a GitRepo APPENDS its own target
+  # after these, so without this a non-matching cluster falls through to it and deploys with
+  # default values. Keeps this bundle off every cluster not named here. See bin/fleet-lint-targets.
+  - name: none
+    doNotDeploy: true
+    clusterSelector: {}

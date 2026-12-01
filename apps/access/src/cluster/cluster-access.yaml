@@ -1,0 +1,90 @@
+# The access guest cluster. Three Harvester VMs on VLAN 22, each carrying etcd, the control plane
+# and workloads, running RKE2 with Cilium. This is the cluster earmarked for Octelium and Cordium:
+# the only one reachable from outside the house, and the one that must never hold an OpenBao
+# credential, because access → trust is deny-all and OpenBao is forwarded through a reverse tunnel
+# rather than dialled.
+#
+# EVERY STRUCTURAL DECISION BELOW IS DOCUMENTED ON THE SIBLING,
+# apps/trust/src/cluster/cluster-trust.yaml: the out-of-band Harvester cloud credential and the
+# exact recipe that creates it, why `kubernetesVersion` is pinned to a version rather than a
+# channel, what the request to turn Traefik off became and which bundled charts stay, why
+# `cloud-provider-name: harvester` is immutable and decides whether this cluster has storage at
+# all, why `service-account-issuer` can only be set at creation time, and why the pod and service
+# CIDRs are left at the RKE2 defaults. Read it before editing this file; the two are intended to
+# stay structurally identical so that a difference between them is always deliberate.
+#
+# The deliberate differences are exactly five: the object name, the description, the cloud
+# provider's `clusterName`, the service account issuer hostname, and the `machineConfigRef` target.
+#
+# ─── THE TWO CLUSTERS SHARE ONE CLOUD CREDENTIAL, AND THAT IS NOT A TRUST BOUNDARY HOLE. ─────
+# Both reference `cattle-global-data:harvester`. The credential is a kubeconfig for the hypervisor
+# held by RANCHER, used by Rancher's machine controllers to create VMs; it is never placed on a
+# guest node and no workload in this cluster can read it. What this cluster does receive from it is
+# the far narrower cloud-provider config RKE2 writes to
+# /var/lib/rancher/rke2/etc/config-files/cloud-provider-config, which is a token scoped to the
+# `access` namespace on Harvester. A second credential would therefore separate nothing that is
+# not already separate, and would add a second standing hypervisor credential to rotate.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ─── NO INGRESS CONTROLLER, AND HERE THAT IS THE POINT RATHER THAN A SIDE EFFECT. ───────────
+# `rke2-ingress-nginx` is turned off, as asked. On this cluster Octelium is the ingress: it
+# terminates the inbound connections that VLAN 22 receives by destination NAT and decides, per
+# identity, what they may reach. A bundled nginx claiming host ports 80 and 443 on all three nodes
+# would collide with that and would be a second, unauthenticated way in. Re-enabling it is a
+# commit, and should be a considered one.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# `service-account-issuer` is `https://kubernetes.access.lan.blueora.ng`, which differs from the
+# trust cluster's only in the hostname, and that difference is the reason the flag is set at all:
+# at RKE2's default both clusters would mint tokens claiming the identical issuer, and a validator
+# holding both clusters' keys could not tell a token from the DMZ apart from a token from the root
+# of trust. For this pair that is the difference between a boundary and the appearance of one. The
+# hostname does not resolve and does not need to; tokens are validated against pinned keys.
+#
+# `machinePools` is one pool of three all-role nodes, matching the trust side. Octelium's data
+# plane wants more room than 2 vCPU and 4 GiB once it carries real traffic; growing it is
+# `quantity` here, or a worker-only pool with its own HarvesterConfig.
+#
+# `etcd` snapshots are LOCAL, on each etcd node, and this cluster has no S3 counterpart to the
+# OpenBao raft snapshots that protect the trust side. Most of what lives here is reconstructible
+# from git; the part that is not is Octelium's own issued identities, which is worth revisiting
+# once that is deployed rather than now.
+apiVersion: provisioning.cattle.io/v1
+kind: Cluster
+metadata:
+  name: access
+  namespace: fleet-default
+  annotations:
+    field.cattle.io/description: access — Octelium and Cordium, on VLAN 22
+spec:
+  cloudCredentialSecretName: cattle-global-data:harvester
+  kubernetesVersion: v1.36.6+rke2r1
+  rkeConfig:
+    chartValues:
+      harvester-cloud-provider:
+        cloudConfigPath: /var/lib/rancher/rke2/etc/config-files/cloud-provider-config
+        global:
+          cattle:
+            clusterName: access
+    etcd:
+      snapshotRetention: 5
+      snapshotScheduleCron: 0 */5 * * *
+    machineGlobalConfig:
+      cni: cilium
+      disable:
+        - rke2-ingress-nginx
+      kube-apiserver-arg:
+        - service-account-issuer=https://kubernetes.access.lan.blueora.ng
+    machineSelectorConfig:
+      - config:
+          cloud-provider-name: harvester
+          protect-kernel-defaults: false
+    machinePools:
+      - name: pool1
+        quantity: 3
+        etcdRole: true
+        controlPlaneRole: true
+        workerRole: true
+        machineConfigRef:
+          kind: HarvesterConfig
+          name: nc-access-pool1

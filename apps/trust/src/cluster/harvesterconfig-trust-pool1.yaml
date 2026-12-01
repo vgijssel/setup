@@ -1,0 +1,77 @@
+# The VM template for the trust cluster's single machine pool. One HarvesterConfig per pool;
+# ./cluster-trust.yaml points at this object by name through `machineConfigRef`.
+#
+# FIELDS SIT AT THE ROOT, NOT UNDER `spec`. A HarvesterConfig is a dynamic-schema CRD generated
+# from the node driver's flag list, so `cpuCount` and friends are top-level. Nesting them under
+# `spec` is accepted by the API, ignored by the driver, and produces a machine that fails with
+# "must specify harvester image name."
+#
+# THE HARVESTER CONNECTION IS NOT HERE, DELIBERATELY. The schema also carries `clusterId`,
+# `clusterType` and `kubeconfigContent`. Those are filled in by Rancher from the cloud credential
+# named in ./cluster-trust.yaml, which is how a kubeconfig for Harvester stays out of git. The
+# same applies to `cloudConfig`, whose own schema description says to keep it empty because
+# rancher-machine fills it. That is where rancher-machine puts the SSH key it generates per
+# machine, which is also why no key appears below.
+#
+# `diskInfo` AND `networkInfo` RATHER THAN `diskSize`/`imageName`/`networkName`. Both forms work,
+# and the driver still honours the flat fields as its "compatible with older versions" path, but
+# the flat form is a drift trap under this GitOps setup. Rancher's machine-pool UI MIGRATES a
+# config that has no `diskInfo` by rewriting the flat fields into these JSON strings. Fleet's
+# three-way merge leaves a field the manifest never declared alone, so the migrated `diskInfo`
+# would survive, and `diskInfo` takes PRECEDENCE over the flat fields the manifest does declare.
+# The result is a pool whose git-declared size and image are silently ignored. Declaring the JSON
+# form means the UI finds it already present and has nothing to migrate.
+#
+# The JSON shape is the one the UI writes: `bootOrder: 1` on the single boot disk, `size` in GiB,
+# and `bus`/`model` set explicitly rather than left to the driver's defaults so that a later
+# driver default change is not a silent reconfigure.
+#
+# `size: 40` is the root disk, in GiB, and is the driver's own default for a new pool. It holds
+# the OS plus `/var/lib/rancher`, which is where RKE2's images and the etcd database live. A disk
+# resize re-provisions the node, so this is cheaper to get right than to change.
+#
+# `cpuCount` AND `memorySize` ARE STRINGS, in vCPUs and GiB. 2 and 4 are the driver defaults and
+# are what was asked for. Worth knowing before the first incident: these three nodes each carry
+# etcd, the control plane and workloads, and 4 GiB is the floor rather than the comfortable
+# number for that combination. A control plane under memory pressure fails by evicting its own
+# static pods, so if etcd starts flapping, raise `memorySize` here before looking anywhere else.
+#
+# `sshUser: ubuntu` is the cloud-image default account, not a choice. The schema defaults to
+# `root`, which Ubuntu's cloud image locks, and the driver's SSH probe would then never succeed.
+#
+# `vmNamespace: trust` places the VMs in the namespace created by ../cluster-network, alongside
+# the NAD and the OS image they reference. Both references are namespaced as `<namespace>/<name>`
+# and both resolve inside this namespace.
+#
+# THE userData BELOW IS A PROVISIONING DEPENDENCY, NOT CONVENIENCE. Harvester's node driver
+# learns a machine's IP address by asking the qemu guest agent, and Ubuntu's cloud image does not
+# ship it. Without this block the VM boots, gets a DHCP lease, and the machine still sits in
+# Provisioning forever with no address reported. The driver merges this document over the
+# cloud-init it builds for its own SSH key, appending to lists rather than replacing them, so
+# nothing here displaces the key.
+#
+# Installing a package at first boot means the node needs working egress and DNS on VLAN 21 at
+# that moment. That is already true of RKE2 itself, which pulls its images from the internet, and
+# apps/network/network.md records VLAN 21 as egress-only rather than isolated. If an air-gapped
+# node ever matters, the answer is a custom image with the agent baked in, not a change here.
+apiVersion: rke-machine-config.cattle.io/v1
+kind: HarvesterConfig
+metadata:
+  name: nc-trust-pool1
+  namespace: fleet-default
+cpuCount: "2"
+memorySize: "4"
+diskInfo: '{"disks":[{"imageName":"trust/node-ubuntu-2404","bootOrder":1,"size":40,"bus":"virtio"}]}'
+networkInfo: '{"interfaces":[{"networkName":"trust/lan-trust","model":"virtio"}]}'
+sshUser: ubuntu
+vmNamespace: trust
+userData: |
+  #cloud-config
+  package_update: true
+  packages:
+    - qemu-guest-agent
+  runcmd:
+    - - systemctl
+      - enable
+      - "--now"
+      - qemu-guest-agent.service

@@ -1,0 +1,41 @@
+# The VM template for the access cluster's single machine pool. One HarvesterConfig per pool;
+# ./cluster-access.yaml points at this object by name through `machineConfigRef`.
+#
+# The sibling apps/trust/src/cluster/harvesterconfig-trust-pool1.yaml carries the full reasoning
+# and is worth reading before changing anything here: why the fields sit at the ROOT rather than
+# under `spec`, why the Harvester connection and SSH key are deliberately absent, why `diskInfo`
+# and `networkInfo` are declared as JSON instead of the flat `imageName`/`diskSize`/`networkName`
+# fields (the dashboard migrates the flat form and the JSON form takes precedence, so the flat form
+# drifts silently), why `sshUser` must be `ubuntu`, and why the qemu-guest-agent cloud-init block
+# is a provisioning dependency rather than a convenience.
+#
+# Three references point at the `access` namespace and all three must resolve there: the OS image
+# from ../node-image, the `lan-access` VM network from ../cluster-network, and `vmNamespace`
+# itself. `lan-access` is the VLAN 22 network; apps/network/network.md records that VLAN as the
+# DMZ, the one segment carrying inbound destination NAT from the public address.
+#
+# 2 vCPU and 4 GiB per node, as asked for, on three nodes that each carry etcd, the control plane
+# and workloads. The same caveat as the trust side applies: 4 GiB is the floor for that
+# combination, and a control plane under memory pressure evicts its own static pods. Octelium's
+# data plane also lives here, so this is the pool more likely to need `memorySize` raised first.
+apiVersion: rke-machine-config.cattle.io/v1
+kind: HarvesterConfig
+metadata:
+  name: nc-access-pool1
+  namespace: fleet-default
+cpuCount: "2"
+memorySize: "4"
+diskInfo: '{"disks":[{"imageName":"access/node-ubuntu-2404","bootOrder":1,"size":40,"bus":"virtio"}]}'
+networkInfo: '{"interfaces":[{"networkName":"access/lan-access","model":"virtio"}]}'
+sshUser: ubuntu
+vmNamespace: access
+userData: |
+  #cloud-config
+  package_update: true
+  packages:
+    - qemu-guest-agent
+  runcmd:
+    - - systemctl
+      - enable
+      - "--now"
+      - qemu-guest-agent.service

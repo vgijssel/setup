@@ -1,0 +1,36 @@
+# The node OS image for the access guest cluster. Ubuntu 24.04 LTS, the amd64 cloud image, on
+# Harvester's backing-image backend. Byte-for-byte the same upstream file as
+# apps/trust/src/node-image/virtualmachineimage-node-ubuntu-2404.yaml, which carries the full
+# reasoning: why the node driver accepts only cloud images, why `backend: backingimage`, why no
+# `backingImageName`, why the dated URL is the pin, and why `checksum` is SHA-512 rather than the
+# SHA-256-length value Harvester's own upload documentation shows.
+#
+# TWO OBJECTS, ONE DOWNLOAD EACH, AND THAT IS ACCEPTED. Harvester imports per image, so this is a
+# second 3.5 GiB import and a second Longhorn backing image rather than a shared one. The cost is
+# paid once; what it buys is that the DMZ cluster and the root of trust can sit on different node
+# OS versions during an upgrade instead of moving together.
+#
+# The SHA-512 below is identical to the trust sibling's because it describes the same published
+# file. The cross-check against Ubuntu's SHA256SUMS entry
+# 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94 is recorded there.
+apiVersion: harvesterhci.io/v1beta1
+kind: VirtualMachineImage
+metadata:
+  name: node-ubuntu-2404
+  namespace: access
+  annotations:
+    field.cattle.io/description: Ubuntu 24.04 LTS cloud image for access cluster nodes
+spec:
+  backend: backingimage
+  displayName: node-ubuntu-24.04-20261017
+  sourceType: download
+  url: https://cloud-images.ubuntu.com/releases/24.04/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+  checksum: a4522881be8c71c3d656a377099055910907f3a35766c55146dc674b38c0704bae6811d89d511ac0d5f485d408708a61080e8b2486978608c9286efa6a4bf039
+  targetStorageClassName: longhorn-ssd
+  storageClassParameters:
+    diskSelector: ssd
+    encrypted: "false"
+    migratable: "true"
+    numberOfReplicas: "3"
+    staleReplicaTimeout: "30"
+  retry: 3

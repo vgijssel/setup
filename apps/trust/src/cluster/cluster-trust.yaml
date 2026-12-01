@@ -1,0 +1,143 @@
+# The trust guest cluster. Three Harvester VMs on VLAN 21, each carrying etcd, the control plane
+# and workloads, running RKE2 with Cilium. This is the cluster earmarked for OpenBao and
+# Authentik, replacing the apps/secret vind cluster.
+#
+# ─── THE CLOUD CREDENTIAL IS NOT IN GIT, AND DOES NOT EXIST YET. ─────────────────────────────
+# `cloudCredentialSecretName` is a reference of the form `<namespace>:<name>` to a Secret holding
+# a kubeconfig for Harvester. A kubeconfig for the hypervisor is a standing credential to every
+# VM and volume in the homelab, so it is created out of band, exactly like the Rancher agent token
+# in apps/hypervisor/src/rancher-config. Git holds the durable configuration; the credential is
+# supplied once by hand.
+#
+# The name is FIXED rather than generated, which is what makes this reference stable. Rancher's
+# dashboard creates cloud credentials with `generateName: cc-`, producing a name no manifest can
+# predict. Nothing requires that prefix: the admission check is a plain SubjectAccessReview for
+# `get` on a Secret of that namespace and name, so a chosen name works and is the only form a
+# committed manifest can use. Create it once, before the first sync of this bundle, on RANCHER:
+#
+#   kubectl -n cattle-global-data create secret generic harvester \
+#     --from-literal=harvestercredentialConfig-clusterType=imported \
+#     --from-literal=harvestercredentialConfig-clusterId=c-27cxq \
+#     --from-file=harvestercredentialConfig-kubeconfigContent=<harvester-kubeconfig>
+#   kubectl -n cattle-global-data annotate secret harvester \
+#     provisioning.cattle.io/driver=harvester
+#
+# `clusterId` is Harvester's management cluster ID in Rancher, and "Only imported Harvester
+# clusters are supported by the Harvester node driver," which this one is. Creating the credential
+# through Cluster Management then renaming it is not an option, because the name is the identity.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# `kubernetesVersion` is Rancher's own `rke2-default-version` setting as read from this Rancher
+# (2.15.3), rather than a channel name. A channel moves, and the version a cluster was built on
+# has to be a fact in git: an RKE2 upgrade re-provisions every node in the pool and is a thing to
+# schedule, not to inherit from an upstream release.
+#
+# ─── WHAT "DISABLE TRAEFIK" BECAME. ─────────────────────────────────────────────────────────
+# RKE2 bundles no Traefik; that is K3s. RKE2's equivalent is `rke2-ingress-nginx`, and it is the
+# one turned off below. The intent is the same either way: no bundled ingress controller claiming
+# host ports 80 and 443 on every node. The access cluster fronts traffic with Octelium's own
+# ingress, and this cluster publishes OpenBao and Authentik on their own LoadBalancer addresses
+# out of the VLAN 21 range that apps/network/network.md reserves. `disable` is editable later, so
+# turning the controller back on is a commit rather than a rebuild.
+#
+# The other bundled charts stay: `rke2-coredns` is cluster DNS, and `rke2-metrics-server` backs
+# `kubectl top` and any HorizontalPodAutoscaler. `rke2-snapshot-controller` also stays, because
+# the Harvester CSI driver below is a real CSI driver whose volume snapshots are taken through it.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ─── CLOUD PROVIDER HARVESTER, DECIDED AT CREATION BECAUSE IT CANNOT BE DECIDED LATER. ──────
+# `cloud-provider-name: harvester` is not only a cloud-controller-manager choice. RKE2 keeps a
+# list of bundled cloud providers and, for `harvester`, enables TWO charts: `harvester-cloud-provider`
+# and `harvester-csi-driver`, then flips the provider name to `external` and disables its own
+# cloud controller. The CSI driver is what gives this cluster a StorageClass at all, so the
+# alternative ("RKE2 Embedded") produces a cluster with no persistent storage, and the field is
+# immutable. OpenBao's raft volume depends on this line.
+#
+# RKE2 writes the cloud config the two charts read to
+# /var/lib/rancher/rke2/etc/config-files/cloud-provider-config on each node, derived from the
+# cloud credential described earlier, which is why `cloudConfigPath` below names that path rather
+# than the legacy /etc/kubernetes/cloud-config.
+#
+# `global.cattle.clusterName` MUST be the guest cluster's name. The chart turns it into the
+# controller manager's `--cluster-name`, and omitting it makes the cloud-controller framework fall
+# back to the literal `kubernetes`, which Harvester documents as a cause of resource tracking
+# conflicts and leaks between guest clusters. With two guest clusters on one Harvester, that is
+# not a hypothetical.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ─── service-account-issuer IS SET HERE BECAUSE IT CANNOT BE SET AFTERWARDS. ────────────────
+# RKE2 defaults the issuer to `https://kubernetes.default.svc.cluster.local`, identically on every
+# cluster it builds. Both guest clusters would therefore mint service account tokens that claim
+# the same issuer, and a validator holding both clusters' keys could not tell a token from the DMZ
+# apart from a token from the root of trust. Changing the issuer later invalidates every token
+# already issued, so it is a create-time decision.
+#
+# Only the issuer is overridden, not `api-audiences`. RKE2 sets that flag explicitly to
+# `https://kubernetes.default.svc.cluster.local,rke2`, so the default audience of a projected
+# token is unchanged and in-cluster TokenReview keeps working; the only thing that moves is the
+# `iss` claim. The hostname does not need to resolve: a consumer validates these tokens against
+# pinned public keys rather than by fetching OIDC discovery, which is also the only form that
+# works for a cluster with no inbound path.
+#
+# To drop this, delete the `kube-apiserver-arg` block below BEFORE the cluster is first created.
+# Afterwards it is a token-invalidating change.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# POD AND SERVICE CIDRS ARE LEFT AT THE RKE2 DEFAULTS, 10.42.0.0/16 and 10.43.0.0/16, on BOTH
+# guest clusters, and they are immutable. That is safe only because nothing in the design routes
+# between the two clusters by pod address: traffic crosses as VLAN addresses through the Omada
+# gateway and an Octelium reverse tunnel. It does rule out Cilium ClusterMesh between them, which
+# requires non-overlapping pod CIDRs. Neither range collides with the home network, which
+# apps/network/network.md keeps inside 192.168.0.0/16.
+#
+# `machinePools` IS ONE POOL OF THREE ALL-ROLE NODES. Three etcd members is the smallest count
+# that survives losing one, and separating the control plane into its own pool would double the VM
+# count for a cluster this size. Growing the cluster later means raising `quantity` or adding a
+# worker-only pool with its own HarvesterConfig; both are ordinary edits here.
+#
+# `machineConfigRef` carries no `apiVersion`, matching what Rancher's dashboard writes. Rancher
+# resolves the kind to `rke-machine-config.cattle.io` itself.
+#
+# `etcd` snapshots are declared at Rancher's own defaults so the schedule is visible in git rather
+# than inherited. They are LOCAL snapshots on each etcd node, which protects against a corrupted
+# database and not against losing the cluster. OpenBao's own raft snapshots to S3, which already
+# exist, remain the real disaster recovery path for the data that matters.
+apiVersion: provisioning.cattle.io/v1
+kind: Cluster
+metadata:
+  name: trust
+  namespace: fleet-default
+  annotations:
+    field.cattle.io/description: trust — OpenBao and Authentik, on VLAN 21
+spec:
+  cloudCredentialSecretName: cattle-global-data:harvester
+  kubernetesVersion: v1.36.6+rke2r1
+  rkeConfig:
+    chartValues:
+      harvester-cloud-provider:
+        cloudConfigPath: /var/lib/rancher/rke2/etc/config-files/cloud-provider-config
+        global:
+          cattle:
+            clusterName: trust
+    etcd:
+      snapshotRetention: 5
+      snapshotScheduleCron: 0 */5 * * *
+    machineGlobalConfig:
+      cni: cilium
+      disable:
+        - rke2-ingress-nginx
+      kube-apiserver-arg:
+        - service-account-issuer=https://kubernetes.trust.lan.blueora.ng
+    machineSelectorConfig:
+      - config:
+          cloud-provider-name: harvester
+          protect-kernel-defaults: false
+    machinePools:
+      - name: pool1
+        quantity: 3
+        etcdRole: true
+        controlPlaneRole: true
+        workerRole: true
+        machineConfigRef:
+          kind: HarvesterConfig
+          name: nc-trust-pool1

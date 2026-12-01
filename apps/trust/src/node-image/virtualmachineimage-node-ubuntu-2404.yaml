@@ -1,0 +1,68 @@
+# The node OS image for the trust guest cluster. Ubuntu 24.04 LTS, the amd64 cloud image, on
+# Harvester's backing-image backend.
+#
+# A CLOUD IMAGE IS NOT A PREFERENCE. Harvester's node driver states the constraint plainly:
+# "Harvester node driver only supports cloud images." The driver boots the disk, injects an SSH
+# key through cloud-init NoCloud, and then waits for the qemu guest agent to report an address
+# before it hands the node to RKE2. An installer ISO or a generic server image has no cloud-init
+# datasource, so none of that happens and the machine never leaves Provisioning.
+#
+# `backend: backingimage`, matching apps/smarthome/src/haos-image and the verdict recorded for
+# Longhorn V2: a VM disk is a thin delta on the backing image, so three nodes cost three deltas
+# rather than three full copies of a 3.5 GiB root image.
+#
+# NO `backingImageName`, which is the one place this file deliberately diverges from
+# apps/smarthome/src/haos-image. Setting it pins the Longhorn BackingImage name, and a
+# BackingImage is CLUSTER-scoped while this image is namespaced. The access cluster has a
+# sibling of this file under the same name, so two declared `backingImageName` values would
+# collide on the one Longhorn object. Nothing in git needs to predict the per-image storage class
+# either, because Harvester records it on the image as an annotation and the node driver reads it
+# from there, unlike the Home Assistant VM, whose boot disk names the class in a manifest. So the
+# `lh-<image UID>` fallback name is fine.
+#
+# THE URL IS THE PIN. `release-20261017` is Ubuntu's dated, immutable publication directory for
+# the 24.04.4 point release. The floating `.../releases/24.04/release/...` path serves whatever is
+# newest and would silently re-point this image, which matters more than usual because `url` is
+# IMMUTABLE on a VirtualMachineImage: a moved upstream file is not an upgrade, it is an image that
+# can never be re-imported if its backing image is ever lost.
+#
+# `checksum` IS SHA-512, NOT SHA-256, AND THE DIFFERENCE IS SILENT. Harvester copies
+# `spec.checksum` verbatim into the Longhorn BackingImage, and backing-image-manager hashes the
+# downloaded file with `crypto/sha512`. Harvester's own upload documentation shows a 64-character
+# example value, which is SHA-256 length and therefore cannot ever match. Ubuntu publishes only
+# SHA256SUMS, so the digest below was produced by streaming the file and hashing it twice: the
+# SHA-256 of that same stream is
+# 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94, which equals the published
+# SHA256SUMS entry, so the SHA-512 describes the bytes upstream signed for.
+#
+# `storageClassParameters` match longhorn-ssd rather than relying on its defaults, for the reason
+# recorded in apps/smarthome/src/haos-image: the parameters are inherited into the per-image
+# storage class, and without them it falls back to Longhorn defaults and loses the ssd disk
+# selector, the three replicas and `migratable`. Losing `migratable` is what would stop a node
+# from being live-migrated during hypervisor maintenance.
+#
+# UPGRADING THE NODE OS IS A NEW OBJECT, NEVER AN EDIT. `url` and `backend` are both immutable, so
+# a later Ubuntu point release arrives as a sibling file and the machine pool's `diskInfo` moves
+# to it. That re-provisions every node in the pool, one at a time, under the cluster's upgrade
+# strategy.
+apiVersion: harvesterhci.io/v1beta1
+kind: VirtualMachineImage
+metadata:
+  name: node-ubuntu-2404
+  namespace: trust
+  annotations:
+    field.cattle.io/description: Ubuntu 24.04 LTS cloud image for trust cluster nodes
+spec:
+  backend: backingimage
+  displayName: node-ubuntu-24.04-20261017
+  sourceType: download
+  url: https://cloud-images.ubuntu.com/releases/24.04/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+  checksum: a4522881be8c71c3d656a377099055910907f3a35766c55146dc674b38c0704bae6811d89d511ac0d5f485d408708a61080e8b2486978608c9286efa6a4bf039
+  targetStorageClassName: longhorn-ssd
+  storageClassParameters:
+    diskSelector: ssd
+    encrypted: "false"
+    migratable: "true"
+    numberOfReplicas: "3"
+    staleReplicaTimeout: "30"
+  retry: 3
