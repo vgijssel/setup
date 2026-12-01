@@ -51,8 +51,22 @@ def source_url(upstream: str) -> str:
     )
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
+def _sha512(path: Path) -> str:
+    """SHA512, and not SHA256, because Longhorn accepts nothing else.
+
+    A VirtualMachineImage's `spec.checksum` is handed straight to the Longhorn BackingImage, and
+    longhorn-manager's admission webhook requires a 128-character hex digest -- a SHA512. Probed
+    against the live v1.12.2 webhook with server-side dry runs: 128 hex characters are accepted,
+    an empty string is accepted, and 64 (a SHA256) and 127 are both rejected with
+
+        admission webhook "validator.longhorn.io" denied the request: invalid checksum <value>
+
+    Harvester itself does not check the format, so a SHA256 is accepted by the API, stored on the
+    image, and only refused one layer down when the controller tries to create the backing image.
+    The image then sits at `Initialized=False` with no BackingImage ever created, which is what a
+    SHA256 pinned here did on 2026-12-01.
+    """
+    digest = hashlib.sha512()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
@@ -66,16 +80,20 @@ def write_pin(versions, target: Path) -> None:
     Both are knowable only here -- the checksum because it describes these exact bytes, the URL
     because it is built from the release-please tag. Writing them as a build OUTPUT means the
     consumer reads a file instead of re-deriving the tag format or re-downloading a gibibyte.
+
+    Exactly ONE checksum is written, and it is named after its algorithm. An earlier revision wrote
+    `sha256`, which no storage layer can use; carrying both would leave the consumer a choice it has
+    no way to get right, so the key is the contract.
     """
     pin = {
         "asset": versions.asset,
         "tag": versions.tag,
         "url": versions.url,
-        "sha256": _sha256(target),
+        "sha512": _sha512(target),
         "bytes": target.stat().st_size,
     }
     (DIST / "pin.json").write_text(json.dumps(pin, indent=2) + "\n")
-    print(f"==> dist/pin.json  sha256={pin['sha256']}")
+    print(f"==> dist/pin.json  sha512={pin['sha512']}")
 
 
 def main() -> int:
