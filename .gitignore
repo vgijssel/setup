@@ -105,6 +105,12 @@ libs/haos-image/dist/
 # plugin checksums apps/secret pins. Same reason the entries are explicit: /dist/ is anchored.
 libs/openbao-netbird-plugin/dist/
 libs/openbao-cloudflare-plugin/dist/
+
+# A stray `bc` binary appears at the repository root in CI, and `release:self_upgrade` stages with
+# `git add --all`, so it committed itself into pull request 1134. Ignoring it is the only guard
+# there is: `--all` is what lets a consumer's `self_upgrade` task write a NEW file and have it
+# picked up, so narrowing it to `--update` would silently drop those.
+/bc
 .playwright-mcp/
 
 # Python library patterns (fleet-mcp)
