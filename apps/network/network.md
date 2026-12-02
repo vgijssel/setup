@@ -280,9 +280,14 @@ One forward, to the access cluster, from the homelab's public address:
 | TCP 443 | Octelium ingress LoadBalancer in `192.168.22.200` to `.250` | the portal, clientless access, and the anonymous Authentik login Service |
 | UDP 53820 | the same | WireGuard |
 
-Octelium's data-plane nodes additionally need the annotation
-`octelium.com/override-gw-ip=<PUBLIC_IP>`, because they sit behind this NAT rather than holding
-the public address themselves.
+Octelium's data-plane nodes sit behind this NAT rather than holding the public address themselves,
+so the Gateway Agent has to *discover* that address rather than read it off an interface. Where the
+discovery gets it wrong, the override is the node annotation
+`octelium.com/override-gw-ip=<PUBLIC_IP>`, which takes precedence over auto-detection. It is a
+fallback and not a prerequisite, and because it is an annotation rather than a label, no Rancher
+machine pool can set it: it is applied after a node joins. The pools themselves are declared in
+`apps/access/src/cluster/cluster-access.yaml`, where `octelium-dp` is the only pool this forward
+reaches.
 
 This is the only inbound forward in the network, and VLAN 22 is the only VLAN that terminates
 it. A dynamic WAN address needs DDNS, since the Octelium cluster domain must resolve to it.
