@@ -1,129 +1,79 @@
 # The Harvester-side identity that the trust guest cluster's cloud controller manager and CSI
-# driver authenticate as: one ServiceAccount, its long-lived token, and the two bindings that
-# grant it the roles Harvester ships for exactly this purpose. Delivered to HARVESTER, like
+# driver authenticate as: one ServiceAccount, its long-lived token, and the two bindings that grant
+# it the roles Harvester ships for exactly this purpose. Delivered to HARVESTER, like
 # ../cluster-network and ../node-image, and not to Rancher.
 #
-# ─── WHY THIS BUNDLE EXISTS, AND WHY A CLUSTER WITHOUT IT NEVER FINISHES PROVISIONING. ─────
-# ../cluster/cluster-trust.yaml sets `cloud-provider-name: harvester`. RKE2 turns that into
-# `--cloud-provider=external` on the kubelet, and a kubelet started that way TAINTS ITS OWN NODE
-# `node.cloudprovider.kubernetes.io/uninitialized=true:NoSchedule`. Exactly one thing clears that
-# taint: an external cloud controller manager, which here is the `harvester-cloud-provider` chart
-# RKE2 enables for this provider. That chart mounts its kubeconfig as a hostPath of
-# `HostPathType: File`, so a missing file is not a degraded mount but a permanent one:
-# ```
-#   MountVolume.SetUp failed for volume "cloud-config": hostPath type check failed:
-#   /var/lib/rancher/rke2/etc/config-files/cloud-provider-config is not a file
-# ```
+# WITHOUT IT THE CLUSTER DEADLOCKS RATHER THAN DEGRADES, at one node reporting a connection
+# problem it does not have. ../cluster/cluster-trust.yaml carries that chain in full, from
+# `cloud-provider-name: harvester` through the kubelet's self-applied `uninitialized` taint to a
+# `cattle-cluster-agent` that cannot schedule. The short version is that the cloud controller
+# manager mounts a kubeconfig as `HostPathType: File`, Rancher writes that file only when
+# `cloud-provider-config` names a credential, and Rancher generates neither the key nor the
+# credential. The dashboard fills the gap by calling `POST /v1/harvester/kubeconfig` on Harvester,
+# which creates the objects in this directory. That one API call is the whole difference between a
+# cluster created through the cluster form and one created from git.
 #
-# The cluster then deadlocks, and the shape of the deadlock is worth recording because none of it
-# points at the real cause. Every node-level signal is green: the VM boots, reaches Rancher,
-# applies its plan, and reports `plan-state: succeeded` with all five RKE2 probes healthy. The
-# node goes Ready. etcd, the apiserver, the controller manager, the scheduler and Cilium all run,
-# because static pods and the CNI DaemonSet tolerate the taint. What cannot schedule is
-# `cattle-cluster-agent`, which does not. No agent means no connection back to Rancher, so
-# `rkecontrolplane.status.initialized` stays unset, so Rancher never issues plans to the REMAINING
-# machines in the pool. The cluster sits at one node forever, reporting
-# `waiting for cluster agent to connect`, which reads as a network fault and is not one.
+# ─── THE TOKEN IS NOT IN GIT, AND IS NOT MINTED BY HAND EITHER ───────────────────────────────
+# `cloud-provider-config` is a `secret://` reference, so the credential is a Secret on RANCHER.
+# Git holds the durable identity and its permissions; the token cannot be committed, and for a
+# while this header carried a runbook for minting it once per cluster instead.
 #
-# WHO WRITES THAT FILE. Rancher's planner writes any `machineSelectorConfig` entry whose key has
-# no explicit path to `<data-dir>/etc/config-files/<key>`, which is where the chart looks. So the
-# file appears if, and only if, `cloud-provider-config` is set on the cluster. Rancher does not
-# generate its value: `secretmigrator` only RELOCATES an existing value into a Secret and returns
-# immediately when the key is absent. The Rancher dashboard is what fills the gap, by calling
-# `POST /v1/harvester/kubeconfig` on Harvester when an operator picks the Harvester cloud provider
-# in the cluster form. That endpoint creates the ServiceAccount, the RoleBinding and the
-# ClusterRoleBinding in this directory and returns a kubeconfig for them. A committed manifest
-# makes no API calls, which is the whole of the difference between a cluster created through the
-# form and one created from git. It is one key and one credential, not a different mechanism.
+# ../../../hypervisor/src/cloud-provider-credential writes it now, with a CronJob on Rancher that
+# makes the same call the dashboard makes: read this ServiceAccount's token off Harvester, wrap it
+# in a kubeconfig, and write `fleet-default/harvester-cloud-provider-trust`. It reaches Harvester
+# with the cloud credential Rancher already holds, so no new credential enters the system, and it
+# converges on a hash of the token rather than writing every run. That directory's header has the
+# design and the grant it costs.
 #
-# This bundle is the half of that endpoint's work which belongs in git. The other half is a token,
-# and it is assembled by a controller of this repo's own rather than by hand. See below.
+# NOTHING HERE CHANGES AS A RESULT, but the two halves cannot be ordered. This bundle goes to
+# Harvester and creates the account and token; that one goes to Rancher and consumes them, and
+# Fleet expresses dependencies only among bundles targeting the same cluster. The CronJob absorbs
+# that by treating an unpopulated token as a skip and picking it up on a later run.
+#
+# THE KEY AND BOTH ANNOTATIONS ON THAT SECRET ARE LOAD-BEARING, and each fails quietly alone. The
+# planner reads `.data.credential` and refuses any other key, and it checks
+# `v2prov-secret-authorized-for-cluster` against the cluster's name before reading anything, so a
+# secret missing either is reported as a MISSING config rather than a denied one.
+# `v2prov-authorized-secret-deletes-on-cluster-removal` is what stops a deleted cluster leaving its
+# credential behind as an orphan holding a live token. The namespace is `fleet-default` because
+# that is where the cluster object lives. The type is not load-bearing.
+#
+# A SECOND GUEST CLUSTER NEEDS A SECOND SECRET, because the authorization annotation names one
+# cluster and this ServiceAccount is namespaced to this cluster's VMs. apps/access carries its own
+# copy of this bundle, and the CronJob iterates a list for that reason.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
-# ─── THE TOKEN-BEARING KUBECONFIG IS NOT IN GIT, AND IS NOT MINTED BY HAND EITHER. ───────────
-# `cloud-provider-config` on the cluster is a `secret://` reference, so the credential lives in a
-# Secret on RANCHER rather than in this repo. Git holds the durable identity and its permissions.
-# The token itself cannot be committed, and for a while this header carried a runbook for minting
-# it once per cluster.
+# THE CSI BINDING IS CLUSTER-SCOPED, AND THAT IS A REAL BLAST RADIUS.
+# ./clusterrolebinding-trust-trust.yaml cannot be namespaced, because `harvesterhci.io:csi-driver`
+# reads the cluster-scoped `storageclasses` and `volumeattachments`. The cost is that the same
+# binding carries `patch` on `kubevirt.io/virtualmachines` and full control of
+# `snapshot.storage.k8s.io` in EVERY namespace. Its own header has the rest, including what
+# narrowing it later would take.
 #
-# IT IS NOW WRITTEN BY ../../../hypervisor/src/cloud-provider-credential, a bundle delivered to
-# RANCHER that runs a CronJob doing what the dashboard does: read this ServiceAccount's token off
-# Harvester, wrap it in a kubeconfig, and write `fleet-default/harvester-cloud-provider-trust` with
-# the key and both annotations the planner needs. It reaches Harvester with the cloud credential
-# Rancher already holds, so no new secret enters the system, and it converges rather than
-# initializes: after the first run it compares a hash of the token and exits. That directory's
-# header carries the design, including what its ServiceAccount can therefore do.
-#
-# WHAT THAT MEANS FOR THIS BUNDLE: nothing here changes, but the ORDER matters. This bundle is
-# delivered to Harvester and creates the account and token; that one is delivered to Rancher and
-# consumes them. Fleet cannot express a dependency across that boundary, which is the same
-# constraint ../cluster/fleet.yaml records, so the CronJob is written to tolerate a token that is
-# not there yet and to pick it up on a later run instead of failing the bundle.
-#
-# THE KEY NAME AND THE ANNOTATIONS ARE ALL LOAD-BEARING, and each fails quietly in its own way.
-# Rancher's planner reads the credential out of `.data.credential` and refuses any other key, and
-# it checks `v2prov-secret-authorized-for-cluster` against the cluster's own name before reading
-# anything, so a secret that exists but carries neither is reported as a missing config rather
-# than a denied one. `v2prov-authorized-secret-deletes-on-cluster-removal` is what lets the secret
-# be garbage-collected with the cluster instead of outliving it as an orphan holding a live token.
-# The namespace is `fleet-default` because that is where the cluster object lives. The secret TYPE
-# is not load-bearing; the planner reads those things and nothing else, and Rancher's own migrator
-# creates these as `Opaque`.
-#
-# A SECOND GUEST CLUSTER NEEDS A SECOND SECRET. The authorization annotation names one cluster, and
-# the ServiceAccount here is namespaced to this cluster's VM namespace, so apps/access carries its
-# own copy of this bundle rather than sharing this one. The CronJob iterates a list for that reason.
-# ────────────────────────────────────────────────────────────────────────────────────────────
-#
-# ─── THE CSI BINDING IS CLUSTER-SCOPED, AND THAT IS A REAL BLAST RADIUS. ─────────────────────
-# ./rolebinding-trust-trust.yaml is namespaced, so the cloud controller manager reaches only this
-# cluster's own VMs, PVCs, and load balancers. ./clusterrolebinding-trust-trust.yaml is not, and
-# cannot be: `harvesterhci.io:csi-driver` grants read on `storageclasses` and
-# `volumeattachments`, which are cluster-scoped kinds. The cost is that the same binding also
-# carries `patch` on `kubevirt.io/virtualmachines` and full control of `snapshot.storage.k8s.io`
-# in EVERY namespace, so this cluster's CSI token can patch the access cluster's VMs. Harvester's
-# own endpoint grants exactly this, so matching it keeps the cluster on a supported shape, and
-# diverging is possible later by binding a narrower first-party ClusterRole instead. Recorded
-# because a cluster-wide grant that arrives by way of a storage driver is easy to miss.
-# ────────────────────────────────────────────────────────────────────────────────────────────
-#
-# NAMES MATCH WHAT HARVESTER'S ENDPOINT WOULD HAVE CHOSEN, which makes this bundle and the
-# dashboard converge rather than collide. The endpoint derives every name from the ServiceAccount's:
-# the token Secret is `<name>-token`, the RoleBinding and the ClusterRoleBinding are both
-# `<namespace>-<name>`, and it creates each only when nothing of that name exists. So the four
-# names here decide whether an operator who later opens the Rancher cluster form against this
-# namespace ADOPTS these objects or silently acquires a second, unmanaged set of grants.
-#
-# WHICH IS WHY THE SERVICEACCOUNT IS CALLED `trust` AND NOT `cloud-provider`. The account's own
-# name is not free to choose, because the dashboard does not ask for it: the cluster form calls the
-# endpoint with `serviceAccountName` set to the CLUSTER's name. An earlier revision of this bundle
-# used `cloud-provider`, which reads better and would have produced a token Secret and two bindings
-# the form could never match, so opening the form would have created an account `trust` with
-# bindings `trust-trust` alongside this bundle's and left two live tokens where there should be
-# one. The names are the cluster's name throughout for that reason alone.
-#
-# NO OWNER REFERENCES, unlike the objects the endpoint creates. It points the bindings at the
-# ServiceAccount so that deleting the account garbage-collects them. Here Fleet owns all four
-# objects and prunes them together, and an ownerReference this bundle declared would be a second,
-# competing lifecycle.
+# EVERY NAME IS THIS CLUSTER'S NAME, WHICH IS NOT A CHOICE. Harvester's endpoint derives the token
+# Secret as `<serviceaccount>-token` and both bindings as `<namespace>-<serviceaccount>`, and
+# creates each only when nothing of that name exists; the dashboard calls it with
+# `serviceAccountName` set to the CLUSTER's name. So these four names decide whether an operator
+# who later opens the cluster form ADOPTS these objects or silently acquires a second set with its
+# own live token. An earlier revision used `cloud-provider`, which reads better and would have
+# produced names the form could never match.
 #
 # `keepResources: true`, for a different reason than its siblings carry it. No data is lost if
-# these four objects go, but deleting the ServiceAccount INVALIDATES the token already embedded in
-# the Rancher secret, which breaks every PersistentVolumeClaim and LoadBalancer Service on a
-# running cluster until the CronJob's next run notices the replacement token. Renaming this
-# directory is the realistic way that happens by accident. keepResources covers
-# bundle deletion only, so a later MOVE of this directory additionally needs
-# `helm.sh/resource-policy: keep` on the objects themselves, shipped in an EARLIER sync than the
-# move.
+# these four objects go, but deleting the ServiceAccount INVALIDATES the token already in the
+# Rancher secret, which breaks every PersistentVolumeClaim and LoadBalancer Service on a running
+# cluster until the CronJob's next run notices the replacement. Renaming this directory is the
+# realistic way that happens by accident, and keepResources covers bundle deletion only: a later
+# MOVE additionally needs `helm.sh/resource-policy: keep` on the objects, shipped in an EARLIER
+# sync than the move.
 #
-# NO `helm.takeOwnership`. All four objects are created by this bundle rather than adopted, so the
-# ownership check stays on, and it is what would catch a collision with a set the dashboard had
-# already made for this namespace.
-#
-# NO `diff.comparePatches`. Kubernetes populates `ca.crt`, `namespace` and `token` into the token
-# Secret, and this file declares no `data` at all. Fleet compares only the fields a manifest
-# declares, so controller-written keys are invisible to its drift check. The measured evidence for
-# that rule is in ../../../hypervisor/src/config/fleet.yaml.
+# NO ownerReferences, NO `helm.takeOwnership`, and NO `diff.comparePatches`. The endpoint points
+# its bindings at the ServiceAccount for garbage collection; here Fleet owns all four and prunes
+# them together, so a declared ownerReference would be a second, competing lifecycle. Every object
+# is created rather than adopted, so the ownership check stays on and is what would catch a
+# collision with a set the dashboard had already made. And Kubernetes populates `ca.crt`,
+# `namespace` and `token` into a token Secret that declares no `data` at all, which Fleet's drift
+# check cannot see, because it compares only declared fields. The measured evidence for that last
+# one is in ../../../hypervisor/src/config/fleet.yaml.
 labels:
   fleet.blueora.ng/bundle: trust-cloud-provider
 defaultNamespace: trust

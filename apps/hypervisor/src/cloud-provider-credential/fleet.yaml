@@ -1,55 +1,42 @@
 # The last manual step in provisioning a Harvester guest cluster, removed. Delivered to RANCHER,
 # like ../rancher-agent and ../rancher-config, and not to Harvester.
 #
-# ─── WHAT THIS REPLACES, AND WHY A COMMITTED MANIFEST COULD NOT DO IT ────────────────────────
-# A guest cluster on the Harvester cloud provider needs `cloud-provider-config` set to a
-# `secret://` reference, and Rancher generates neither the reference nor the secret behind it. The
-# dashboard fills that gap with one API call: when an operator picks the Harvester cloud provider in
-# the cluster form, it calls `POST /v1/harvester/kubeconfig` on Harvester, which creates a
-# ServiceAccount with two bindings and returns a token-bearing kubeconfig, and then stores that
-# kubeconfig as a Secret in `fleet-default`. Nothing else differs between a cluster created through
-# the form and one created from git. ../../../trust/src/cloud-provider/fleet.yaml carries the full
-# chain, including the deadlock a cluster without it reaches and the misleading message it reports.
+# WHAT THIS REPLACES, AND WHY A COMMITTED MANIFEST COULD NOT DO IT. A guest cluster on the
+# Harvester cloud provider needs `cloud-provider-config` set to a `secret://` reference, and Rancher
+# generates neither the reference nor the secret behind it. The dashboard fills that gap with one
+# API call: picking the Harvester cloud provider in the cluster form calls
+# `POST /v1/harvester/kubeconfig` on Harvester, which creates a ServiceAccount with two bindings and
+# returns a token-bearing kubeconfig, then stores it as a Secret in `fleet-default`. Nothing else
+# differs between a cluster created through the form and one created from git.
+# ../../../trust/src/cloud-provider/fleet.yaml carries the deadlock a cluster without it reaches.
 #
 # THE IDENTITY HALF IS COMMITTABLE AND IS COMMITTED, in ../../../trust/src/cloud-provider and
-# ../../../access/src/cloud-provider: a ServiceAccount, an empty token Secret, and the two bindings
-# Harvester's endpoint would have created, named so that the cluster form adopts them rather than
-# creating a second set. The token itself is not committable, and that is the entire reason this
-# directory exists. A secret no human can put in git and no manifest can produce is a job, so it is
-# a job.
-# ────────────────────────────────────────────────────────────────────────────────────────────
+# ../../../access/src/cloud-provider. The token itself is not, and that is the entire reason this
+# directory exists: a secret no human can put in git and no manifest can produce is a job.
 #
 # ─── IT REUSES THE CLOUD CREDENTIAL, WHICH IS THE ONE REAL TRADE HERE ────────────────────────
 # To read a token off Harvester something has to authenticate to Harvester. The options were a
-# second, narrower Harvester credential, created by hand once per hypervisor, or the credential
+# second, narrower Harvester credential created by hand once per hypervisor, or the credential
 # Rancher already holds at `cattle-global-data/harvester`.
 #
-# This takes the second, and the cost is stated rather than buried: the CronJob's ServiceAccount
-# can read a kubeconfig that administers the whole hypervisor. RBAC narrows the grant to a single
-# `get` on a single named secret and cannot narrow what that secret is good for.
+# This takes the second, and the cost is stated rather than buried: the CronJob's ServiceAccount can
+# read a kubeconfig that administers the whole hypervisor. RBAC narrows the grant to a single `get`
+# on a single named secret and cannot narrow what that secret is good for.
 # ./serviceaccount-cloud-provider-credential.yaml and ./role-read-cloud-credential.yaml say so at
 # the point a reader would look.
 #
-# The first option was rejected because it reintroduces exactly what this removes. A hand-created
-# credential is a manual step, and one that is needed once per hypervisor rather than once per
-# cluster, so it would be forgotten by the time it mattered and would fail during provisioning,
-# which is the worst moment to be reading a runbook. Rancher's own `harvestercleanup` controller
-# builds a client from this same credential in this same way, so this is a supported use of the
-# object.
+# The first option was rejected because it reintroduces exactly what this removes: a manual step,
+# needed once per hypervisor rather than once per cluster, so it would be forgotten by the time it
+# mattered and would fail during provisioning, the worst moment to be reading a runbook. Rancher's
+# own `harvestercleanup` controller builds a client from this same credential in this same way.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
-# ─── WHAT IT DOES NOT DO ─────────────────────────────────────────────────────────────────────
-# It does not create the guest clusters, the ServiceAccounts, or the `cloud-provider-config` key.
-# Those are all in git, in the two cluster apps. It writes one secret per cluster and nothing else.
-#
-# It does not discover anything. ./configmap-guest-clusters.yaml lists the clusters it serves and
-# that file's header records why a list beat discovery here.
-#
-# It does not rotate the token, because there is nothing to rotate: the token Secret is a legacy
-# ServiceAccount token with no expiry, deliberately, for reasons
-# ../../../trust/src/cloud-provider/secret-trust-token.yaml sets out. What this job does handle is
+# WHAT IT DOES NOT DO. It does not create the guest clusters, the ServiceAccounts, or the
+# `cloud-provider-config` key; those are in git, in the two cluster apps. It does not discover
+# anything, and ./configmap-guest-clusters.yaml records why a list beat discovery. And it does not
+# rotate the token, because a legacy ServiceAccount token has no expiry, deliberately, for reasons
+# ../../../trust/src/cloud-provider/secret-trust-token.yaml sets out. What it does handle is
 # REPLACEMENT, when a ServiceAccount is deleted and recreated and the old token stops working.
-# ────────────────────────────────────────────────────────────────────────────────────────────
 #
 # NO dependsOn, and nothing to point it at. The ServiceAccounts this job reads are delivered to
 # HARVESTER by a different GitRepo against a different cluster, and Fleet expresses dependencies

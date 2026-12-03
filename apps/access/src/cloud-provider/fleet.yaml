@@ -4,46 +4,37 @@
 # ../cluster-network and ../node-image, and not to Rancher.
 #
 # THE FULL EXPLANATION LIVES IN ../../../trust/src/cloud-provider/fleet.yaml and is not repeated
-# here. The short version: `cloud-provider-name: harvester` in ../cluster/cluster-access.yaml makes
-# every kubelet taint its own node `node.cloudprovider.kubernetes.io/uninitialized`, only the
-# `harvester-cloud-provider` chart clears that taint, that chart mounts its kubeconfig as a
-# hostPath of `HostPathType: File`, and Rancher writes that file only when `cloud-provider-config`
-# names a credential. Without it `cattle-cluster-agent` cannot schedule, the control plane never
-# reports initialized, and the pool stops after its first machine while reporting a connection
-# problem it does not have.
+# here, nor is the deadlock chain, which ../cluster/cluster-access.yaml carries. Without this
+# bundle and the `cloud-provider-config` key that names its token, the pool stops after its first
+# machine while reporting a connection problem it does not have.
 #
-# THIS CLUSTER HAS THREE POOLS AND STILL NEEDS ONE OF THESE. The taint is applied per kubelet, so
-# all seven machines carry it, but the credential is per CLUSTER: ../cluster/cluster-access.yaml
+# THIS CLUSTER HAS THREE POOLS AND STILL NEEDS ONE OF THESE. The kubelet taint is per node, so all
+# seven machines carry it, but the credential is per CLUSTER: ../cluster/cluster-access.yaml
 # declares a single `machineSelectorConfig` entry with no selector, which matches every pool. One
 # ServiceAccount and one Secret cover `cp`, `cordium` and `octelium-dp` alike.
 #
-# ─── THE TOKEN-BEARING KUBECONFIG IS NOT IN GIT, AND IS NOT MINTED BY HAND EITHER. ───────────
-# `cloud-provider-config` in ../cluster/cluster-access.yaml is a `secret://` reference, so the
-# credential is a Secret on RANCHER. ../../../hypervisor/src/cloud-provider-credential writes it,
-# with a CronJob that reads this bundle's ServiceAccount token off Harvester and assembles
+# THE TOKEN IS NOT IN GIT, AND IS NOT MINTED BY HAND EITHER.
+# ../../../hypervisor/src/cloud-provider-credential writes it, with a CronJob on Rancher that reads
+# this bundle's ServiceAccount token off Harvester and assembles
 # `fleet-default/harvester-cloud-provider-access` the way the dashboard would. Nothing here is a
-# manual step, and nothing here needs to run in a particular order: the CronJob tolerates a token
-# that has not appeared yet and converges on a later run.
+# manual step and nothing needs ordering: the CronJob tolerates a token that has not appeared yet.
+# The `credential` key and both `v2prov-` annotations on that secret are load-bearing and all fail
+# quietly; the sibling header says how, and why this is a second secret rather than a shared one.
 #
-# The `credential` key and both `v2prov-` annotations are load-bearing and all fail quietly. The
-# sibling header explains why, along with why this is a second secret rather than a shared one.
-# ────────────────────────────────────────────────────────────────────────────────────────────
-#
-# THE NAMES ARE ALL THIS CLUSTER'S NAME, which reads oddly and is not a choice. Harvester's
-# endpoint derives the token Secret as `<serviceaccount>-token` and both bindings as
-# `<namespace>-<serviceaccount>`, and the Rancher cluster form calls it with `serviceAccountName`
-# set to the CLUSTER's name. Matching that is what makes the form adopt these objects instead of
-# creating a parallel set beside them. The sibling header has the longer version.
+# EVERY NAME IS THIS CLUSTER'S NAME, WHICH IS NOT A CHOICE. Harvester's endpoint derives the token
+# Secret as `<serviceaccount>-token` and both bindings as `<namespace>-<serviceaccount>`, and the
+# cluster form calls it with `serviceAccountName` set to the CLUSTER's name. Matching that is what
+# makes the form adopt these objects instead of creating a parallel set with its own live token.
 #
 # ./clusterrolebinding-access-access.yaml IS CLUSTER-SCOPED and carries a cross-namespace grant as
-# a result. Its own header and the sibling bundle's record what that means; this is the cluster
-# where it matters most, because this one is the DMZ and `trust` holds OpenBao.
+# a result. Its own header records what that means, and this is the cluster where it matters most,
+# because this one is the DMZ and `trust` holds OpenBao.
 #
-# `keepResources: true`, because deleting the ServiceAccount invalidates the token already
-# embedded in the Rancher secret, which breaks every PersistentVolumeClaim and LoadBalancer
-# Service on a running cluster until the CronJob's next run notices the replacement token. Covers
-# bundle deletion only; a MOVE of this directory additionally needs
-# `helm.sh/resource-policy: keep` on the objects, shipped in an EARLIER sync than the move.
+# `keepResources: true`, because deleting the ServiceAccount invalidates the token already in the
+# Rancher secret, which breaks every PersistentVolumeClaim and LoadBalancer Service on a running
+# cluster until the CronJob's next run notices the replacement. Covers bundle deletion only; a MOVE
+# of this directory additionally needs `helm.sh/resource-policy: keep` on the objects, shipped in an
+# EARLIER sync than the move.
 #
 # NO `helm.takeOwnership`, NO `diff.comparePatches`, and NO ownerReferences on the bindings. The
 # reasons are identical to the sibling bundle's and are set out there.
