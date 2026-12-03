@@ -363,10 +363,9 @@ internet policy) at the price of losing Sonos peering.
   pattern `omada` uses, rather than Omada's own LAN DNS: Omada DNS is silently bypassed by DoH
   clients, so a public record is the one answer every client agrees on. First member is
   `openbao.lan.blueora.ng` at `192.168.21.200`, the trust cluster's only LoadBalancer address.
-  Authentik's name resolves to the same address on a different port: the pool there also holds a
-  single address, and Harvester's `cloudprovider.harvesterhci.io/primary-service` annotation lets
-  the second Service share the first one's address rather than allocate its own. So every name in
-  this zone is a constant that comes out of git, not a value read off a cluster after the fact.
+  Authentik's name resolves to that same address: the pool there holds a single address, held by
+  one ingress controller that routes both names on `:443` by hostname. So every name in this zone
+  is a constant that comes out of git, not a value read off a cluster after the fact.
   - **A public name does not imply a public certificate.** OpenBao serves a private CA here on
     purpose: issuing a public certificate for the name needs ACME DNS-01, which needs the
     Cloudflare token that is stored in OpenBao. The record resolving publicly costs nothing,

@@ -42,11 +42,15 @@
 # running. An option that is ignored rather than rejected is the worst kind, which is why this is
 # spelled out in both clusters rather than left as an idiom.
 #
-# The intent is unchanged: no bundled ingress controller claiming host ports 80 and 443 on every
-# node. The access cluster fronts traffic with Octelium's own ingress, and this cluster publishes
-# OpenBao and Authentik on their own LoadBalancer addresses out of the VLAN 21 range that
-# apps/network/network.md reserves. The key is editable later, so turning a controller back on is a
-# commit rather than a rebuild.
+# The intent is unchanged: no BUNDLED ingress controller claiming host ports 80 and 443 on every
+# node. `none` does NOT mean this cluster has no ingress. It means the ingress is deployed from this
+# repo instead, as an ordinary Deployment with a `LoadBalancer` Service, which is the form that
+# yields ONE address for the whole cluster. RKE2's bundled chart cannot do that: it is patched to a
+# DaemonSet with `hostPort` 80 and 443 and `service.spec.type: ClusterIP`, so it gives three node
+# addresses and no single one, on top of a non-default `traefik` ingress class and
+# `tolerations: []`. The access cluster differs in needing no ingress controller at all, because
+# Octelium's own ingress is the front door. The key is editable later, so turning the bundled
+# controller back on is a commit rather than a rebuild.
 #
 # The other bundled charts stay: `rke2-coredns` is cluster DNS, and `rke2-metrics-server` backs
 # `kubectl top` and any HorizontalPodAutoscaler. `rke2-snapshot-controller` also stays, because
