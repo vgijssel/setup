@@ -1,0 +1,91 @@
+# The Harvester-side identity that the access guest cluster's cloud controller manager and CSI
+# driver authenticate as: one ServiceAccount, its long-lived token, and the two bindings that
+# grant it the roles Harvester ships for exactly this purpose. Delivered to HARVESTER, like
+# ../cluster-network and ../node-image, and not to Rancher.
+#
+# THE FULL EXPLANATION LIVES IN ../../../trust/src/cloud-provider/fleet.yaml and is not repeated
+# here. The short version: `cloud-provider-name: harvester` in ../cluster/cluster-access.yaml makes
+# every kubelet taint its own node `node.cloudprovider.kubernetes.io/uninitialized`, only the
+# `harvester-cloud-provider` chart clears that taint, that chart mounts its kubeconfig as a
+# hostPath of `HostPathType: File`, and Rancher writes that file only when `cloud-provider-config`
+# names a credential. Without it `cattle-cluster-agent` cannot schedule, the control plane never
+# reports initialized, and the pool stops after its first machine while reporting a connection
+# problem it does not have.
+#
+# THIS CLUSTER HAS THREE POOLS AND STILL NEEDS ONE OF THESE. The taint is applied per kubelet, so
+# all seven machines carry it, but the credential is per CLUSTER: ../cluster/cluster-access.yaml
+# declares a single `machineSelectorConfig` entry with no selector, which matches every pool. One
+# ServiceAccount and one Secret cover `cp`, `cordium` and `octelium-dp` alike.
+#
+# ─── THE TOKEN-BEARING KUBECONFIG IS NOT IN GIT, AND MUST BE CREATED ONCE. ───────────────────
+# Run this once, after this bundle has synced. On HARVESTER:
+# ```
+#   CA=$(kubectl -n access get secret cloud-provider-token -o jsonpath='{.data.ca\.crt}')
+#   TOKEN=$(kubectl -n access get secret cloud-provider-token -o jsonpath='{.data.token}' | base64 -d)
+#   cat > cloud-provider-config <<EOF
+#   apiVersion: v1
+#   kind: Config
+#   current-context: default
+#   clusters:
+#   - name: default
+#     cluster:
+#       certificate-authority-data: ${CA}
+#       server: https://192.168.20.9:6443
+#   contexts:
+#   - name: default
+#     context: {cluster: default, namespace: access, user: default}
+#   users:
+#   - name: default
+#     user: {token: ${TOKEN}}
+#   EOF
+# ```
+#
+# Then, on RANCHER:
+# ```
+#   kubectl -n fleet-default create secret generic harvester-cloud-provider-access \
+#     --from-file=credential=cloud-provider-config
+#   kubectl -n fleet-default annotate secret harvester-cloud-provider-access \
+#     v2prov-secret-authorized-for-cluster=access
+# ```
+#
+# The `credential` key and the annotation are both load-bearing and both fail quietly. The sibling
+# header explains why, along with why this is a second secret rather than a shared one.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# ./clusterrolebinding-access-cloud-provider.yaml IS CLUSTER-SCOPED and carries a cross-namespace
+# grant as a result. Its own header and the sibling bundle's record what that means.
+#
+# `keepResources: true`, because deleting the ServiceAccount invalidates the token already
+# embedded in the Rancher secret, which breaks every PersistentVolumeClaim and LoadBalancer
+# Service on a running cluster, and recovery is the manual minting step in this header rather than
+# a re-sync. Covers bundle deletion only; a MOVE of this directory additionally needs
+# `helm.sh/resource-policy: keep` on the objects, shipped in an EARLIER sync than the move.
+#
+# NO `helm.takeOwnership`, NO `diff.comparePatches`, and NO ownerReferences on the bindings. The
+# reasons are identical to the sibling bundle's and are set out there.
+labels:
+  fleet.blueora.ng/bundle: access-cloud-provider
+defaultNamespace: access
+keepResources: true
+helm:
+  releaseName: access-cloud-provider
+# The VM namespace these objects live in is created by ../cluster-network, in this same workspace
+# and on this same cluster, so it can be depended on. That is the difference from ../cluster, whose
+# header explains why a bundle delivered to Rancher cannot depend on one delivered to Harvester.
+dependsOn:
+  - selector:
+      matchLabels:
+        fleet.blueora.ng/bundle: access-cluster-network
+# harvester-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends
+# its own catch-all target. The terminal doNotDeploy entry below is what restricts this.
+targetCustomizations:
+  - name: harvester
+    clusterSelector:
+      matchLabels:
+        cluster.blueora.ng/name: harvester
+  # Terminal catch-all. Targets are first-match-wins and a GitRepo APPENDS its own target
+  # after these, so without this a non-matching cluster falls through to it and deploys with
+  # default values. Keeps this bundle off every cluster not named here. See bin/fleet-lint-targets.
+  - name: none
+    doNotDeploy: true
+    clusterSelector: {}

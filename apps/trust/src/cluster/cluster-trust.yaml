@@ -66,9 +66,47 @@
 # immutable. OpenBao's raft volume depends on this line.
 #
 # RKE2 writes the cloud config the two charts read to
-# /var/lib/rancher/rke2/etc/config-files/cloud-provider-config on each node, derived from the
-# cloud credential described earlier, which is why `cloudConfigPath` below names that path rather
-# than the legacy /etc/kubernetes/cloud-config.
+# /var/lib/rancher/rke2/etc/config-files/cloud-provider-config on each node, which is why
+# `cloudConfigPath` below names that path rather than the legacy /etc/kubernetes/cloud-config.
+#
+# ─── THAT FILE COMES FROM `cloud-provider-config`, NOT FROM THE CLOUD CREDENTIAL. ────────────
+# An earlier revision of this header said the file was derived from the cloud credential described
+# earlier. It is not, and the difference cost both guest clusters a day stuck in Provisioning. The
+# cloud credential authenticates RANCHER to Harvester so that rancher-machine can create VMs. The
+# file authenticates the GUEST cluster's own cloud controller manager and CSI driver to Harvester
+# from inside, once the nodes exist. They are two credentials for two consumers, and Rancher
+# derives neither from the other.
+#
+# Rancher's planner writes any `machineSelectorConfig` key that has no explicit path of its own to
+# <data-dir>/etc/config-files/<key>, so the file appears if, and only if, `cloud-provider-config`
+# is set below. Rancher does not generate its value: `secretmigrator` only RELOCATES an existing
+# value into a Secret and returns immediately when the key is absent. The Rancher dashboard fills
+# the gap by calling `POST /v1/harvester/kubeconfig` on Harvester, which is the entire reason a
+# cluster created through the form comes up and one created from git did not.
+#
+# LEAVING IT UNSET DOES NOT DEGRADE THE CLUSTER, IT DEADLOCKS IT, and every symptom points
+# somewhere else. `cloud-provider-name: harvester` makes RKE2 pass `--cloud-provider=external`,
+# and a kubelet started that way taints its own node
+# `node.cloudprovider.kubernetes.io/uninitialized=true:NoSchedule`. Only the cloud controller
+# manager clears that taint, and that chart mounts this file as a hostPath of
+# `HostPathType: File`, so a missing file is a permanent mount failure rather than a retry. The
+# node still goes Ready and the whole static control plane still runs, because static pods and the
+# CNI tolerate the taint. `cattle-cluster-agent` does not, so it stays Pending, so the control
+# plane never reports initialized, so Rancher never provisions the pool's remaining machines. The
+# cluster stops at one node reporting `waiting for cluster agent to connect`, which reads as a
+# network fault and is not one.
+#
+# THE VALUE IS A `secret://` REFERENCE, so the token stays out of git. The Secret it names holds
+# the credential under the key `credential` and carries the annotation
+# `v2prov-secret-authorized-for-cluster: trust`; Rancher's planner reads exactly those two things
+# and reports a secret missing either as a missing config rather than a denied one. The
+# ServiceAccount and the two bindings it authenticates as ARE in git, in
+# ../cloud-provider/, whose fleet.yaml header carries the one-time command to mint the Secret.
+# A plaintext kubeconfig here would be worse than useless now: the
+# `HarvesterCloudProviderConfigMigrated` condition on this cluster is already True and the migrator
+# short-circuits on it, so the value would never be moved into a Secret and would simply sit in
+# git in the clear.
+# ────────────────────────────────────────────────────────────────────────────────────────────
 #
 # `global.cattle.clusterName` MUST be the guest cluster's name. The chart turns it into the
 # controller manager's `--cluster-name`, and omitting it makes the cloud-controller framework fall
@@ -142,6 +180,7 @@ spec:
         - service-account-issuer=https://kubernetes.trust.lan.blueora.ng
     machineSelectorConfig:
       - config:
+          cloud-provider-config: secret://fleet-default:harvester-cloud-provider-trust
           cloud-provider-name: harvester
           protect-kernel-defaults: false
     machinePools:

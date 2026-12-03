@@ -1,0 +1,43 @@
+# What the access cluster's CSI driver is allowed to do on Harvester. The companion to
+# ./rolebinding-access-cloud-provider.yaml, and the one of the pair that is CLUSTER-SCOPED.
+#
+# IT HAS TO BE CLUSTER-SCOPED, because `harvesterhci.io:csi-driver` reads `storageclasses` and
+# `volumeattachments`, and both are cluster-scoped kinds that no RoleBinding can grant. The rest
+# of the role is what a CSI driver needs to move a volume: full control of
+# `snapshot.storage.k8s.io` and of the Harvester `networkfilesystems`, `volumeremotebackups` and
+# `volumeremoterestores`, read on Harvester `settings` and on `longhorn.io/volumes`, and `patch`
+# on `kubevirt.io/virtualmachines`.
+#
+# THE CONSEQUENCE IS NAMED RATHER THAN HIDDEN, and it is the sharper of the two directions. This
+# cluster is the DMZ: it terminates Octelium's public entry points, so it is the likelier of the
+# pair to be attacked, and a cluster-scoped grant here reaches the trust cluster that holds
+# OpenBao. Specifically, `patch` on virtual machines and full control of volume snapshots apply in
+# EVERY namespace, including `trust`. The design keeps access away from trust at the network
+# layer, where the path is a deny-all reverse tunnel, and this binding does not open a network
+# path; what it does mean is that the hypervisor is a shared trust boundary underneath both
+# clusters, and a token stolen from the access cluster's CSI driver is a hypervisor-level
+# credential rather than a DMZ-level one.
+#
+# The repo accepts that for now because it is exactly what Harvester's own
+# `/v1/harvester/kubeconfig` endpoint grants, so it is the shape Harvester supports and tests, and
+# the alternative on offer today is not a narrower binding but an unnarrowed one created by hand
+# through the cluster form. Narrowing means defining a first-party ClusterRole that drops the two
+# cross-namespace rules and keeps the cluster-scoped reads, then binding that instead; it is a
+# change to this one file, and this cluster is where it would be worth doing first.
+#
+# THE NAME IS `<namespace>-<serviceaccount>`, matching what Harvester's endpoint derives, so the
+# cluster form adopts this binding rather than adding a second one. Unlike the RoleBinding, this
+# object is cluster-scoped, so that name is also the thing keeping it distinct from the trust
+# cluster's copy. Two guest clusters cannot both be called `cloud-provider` here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: access-cloud-provider
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: harvesterhci.io:csi-driver
+subjects:
+  - kind: ServiceAccount
+    name: cloud-provider
+    namespace: access
