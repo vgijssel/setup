@@ -170,9 +170,20 @@
 #
 # BOTH CLUSTERS SHARE ONE CLOUD CREDENTIAL, AND THAT IS NOT A HOLE IN THE TRUST BOUNDARY. The
 # credential is a kubeconfig for the hypervisor held by RANCHER and used by Rancher's machine
-# controllers to create VMs; it never reaches a guest node and no workload here can read it. What
-# this cluster does receive from it is the far narrower cloud-provider config RKE2 writes to each
-# node, a token scoped to the `access` namespace on Harvester.
+# controllers to create VMs; it never reaches a guest node and no workload here can read it.
+#
+# THE CLOUD-PROVIDER CONFIG IS A SECOND, SEPARATE CREDENTIAL, AND THE TWO CLUSTERS DO NOT SHARE
+# IT. An earlier revision of this header described it as something this cluster receives FROM the
+# shared credential. It is not derived from it at all, and that misreading is what left both guest
+# clusters stuck in Provisioning for a day. The cloud credential authenticates Rancher to
+# Harvester from outside; the cloud-provider config authenticates this cluster's own cloud
+# controller manager and CSI driver to Harvester from inside, afterwards, as a ServiceAccount in
+# the `access` namespace. It reaches the nodes only because `cloud-provider-config` is set below,
+# and Rancher generates none of it. ../cloud-provider/ holds that identity and its two bindings,
+# and its fleet.yaml header carries the one-time command that mints the credential, along with the
+# full account of how an unset key deadlocks the cluster while every node-level signal stays
+# green. apps/trust/src/cluster/cluster-trust.yaml carries the same explanation on the Rancher
+# side.
 #
 # WHAT THIS MANIFEST CANNOT DO. `octops init` is an imperative installer, and the Octelium Cluster
 # it builds is not a set of manifests this repo can declare. What is declared here is every
@@ -185,6 +196,10 @@
 #      credentials belong in the Bootstrap file, which is a secret and so is also not in git;
 #   4. `octops init <domain> --bootstrap <file>`, then `octops install-package <domain> --package
 #      cordium`.
+# The `cloud-provider-config` credential below is NOT on that list, and was for a while. It is the
+# one thing here the cluster cannot finish provisioning without, so a runbook was the wrong home
+# for it. ../../../hypervisor/src/cloud-provider-credential writes it now, out of the ServiceAccount
+# token ../cloud-provider creates, on a timer and with no step for anybody to miss.
 # Data-plane nodes additionally sit behind the NAT rather than holding the public address, so the
 # Gateway Agent's public-address discovery is what has to resolve correctly; the
 # `octelium.com/override-gw-ip` node annotation is the override for when it does not, and a node
@@ -223,6 +238,7 @@ spec:
         - service-account-issuer=https://kubernetes.access.lan.blueora.ng
     machineSelectorConfig:
       - config:
+          cloud-provider-config: secret://fleet-default:harvester-cloud-provider-access
           cloud-provider-name: harvester
           protect-kernel-defaults: false
     machinePools:

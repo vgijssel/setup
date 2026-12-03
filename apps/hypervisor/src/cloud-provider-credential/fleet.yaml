@@ -1,0 +1,74 @@
+# The last manual step in provisioning a Harvester guest cluster, removed. Delivered to RANCHER,
+# like ../rancher-agent and ../rancher-config, and not to Harvester.
+#
+# WHAT THIS REPLACES, AND WHY A COMMITTED MANIFEST COULD NOT DO IT. A guest cluster on the
+# Harvester cloud provider needs `cloud-provider-config` set to a `secret://` reference, and Rancher
+# generates neither the reference nor the secret behind it. The dashboard fills that gap with one
+# API call: picking the Harvester cloud provider in the cluster form calls
+# `POST /v1/harvester/kubeconfig` on Harvester, which creates a ServiceAccount with two bindings and
+# returns a token-bearing kubeconfig, then stores it as a Secret in `fleet-default`. Nothing else
+# differs between a cluster created through the form and one created from git.
+# ../../../trust/src/cloud-provider/fleet.yaml carries the deadlock a cluster without it reaches.
+#
+# THE IDENTITY HALF IS COMMITTABLE AND IS COMMITTED, in ../../../trust/src/cloud-provider and
+# ../../../access/src/cloud-provider. The token itself is not, and that is the entire reason this
+# directory exists: a secret no human can put in git and no manifest can produce is a job.
+#
+# ─── IT REUSES THE CLOUD CREDENTIAL, WHICH IS THE ONE REAL TRADE HERE ────────────────────────
+# To read a token off Harvester something has to authenticate to Harvester. The options were a
+# second, narrower Harvester credential created by hand once per hypervisor, or the credential
+# Rancher already holds at `cattle-global-data/harvester`.
+#
+# This takes the second, and the cost is stated rather than buried: the CronJob's ServiceAccount can
+# read a kubeconfig that administers the whole hypervisor. RBAC narrows the grant to a single `get`
+# on a single named secret and cannot narrow what that secret is good for.
+# ./serviceaccount-cloud-provider-credential.yaml and ./role-read-cloud-credential.yaml say so at
+# the point a reader would look.
+#
+# The first option was rejected because it reintroduces exactly what this removes: a manual step,
+# needed once per hypervisor rather than once per cluster, so it would be forgotten by the time it
+# mattered and would fail during provisioning, the worst moment to be reading a runbook. Rancher's
+# own `harvestercleanup` controller builds a client from this same credential in this same way.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# WHAT IT DOES NOT DO. It does not create the guest clusters, the ServiceAccounts, or the
+# `cloud-provider-config` key; those are in git, in the two cluster apps. It does not discover
+# anything, and ./configmap-guest-clusters.yaml records why a list beat discovery. And it does not
+# rotate the token, because a legacy ServiceAccount token has no expiry, deliberately, for reasons
+# ../../../trust/src/cloud-provider/secret-trust-token.yaml sets out. What it does handle is
+# REPLACEMENT, when a ServiceAccount is deleted and recreated and the old token stops working.
+#
+# NO dependsOn, and nothing to point it at. The ServiceAccounts this job reads are delivered to
+# HARVESTER by a different GitRepo against a different cluster, and Fleet expresses dependencies
+# only among bundles targeting the same cluster. That is the same boundary ../../../trust/src/cluster
+# runs into from the other direction. The CronJob absorbs it instead: a missing or unpopulated token
+# is a skip with a message, and the next run picks it up.
+#
+# NO keepResources. Deleting this bundle stops the job and removes its grants; the secrets it has
+# already written stay, because they are in `fleet-default` and this bundle does not own them. A
+# running cluster keeps working. What stops is convergence, which is the right thing to lose when
+# the thing that converges has been deliberately removed.
+#
+# NO takeOwnership. Every object here is new.
+labels:
+  fleet.blueora.ng/bundle: hypervisor-cloud-provider-credential
+# Every object in this directory names its own namespace, and three of them are in namespaces
+# Rancher owns. This is only a fallback for anything added later, and it deliberately is NOT
+# `cloud-provider-credential`. Fleet creates the release namespace itself, without Helm ownership
+# labels, which would then collide with ./namespace-cloud-provider-credential.yaml.
+defaultNamespace: default
+helm:
+  releaseName: hypervisor-cloud-provider-credential
+# rancher-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends
+# its own catch-all target. The terminal doNotDeploy entry below is what restricts this.
+targetCustomizations:
+  - name: rancher
+    clusterSelector:
+      matchLabels:
+        cluster.blueora.ng/name: rancher
+  # Terminal catch-all. Targets are first-match-wins and a GitRepo APPENDS its own target
+  # after these, so without this a non-matching cluster falls through to it and deploys with
+  # default values. Keeps this bundle off every cluster not named here. See bin/fleet-lint-targets.
+  - name: none
+    doNotDeploy: true
+    clusterSelector: {}

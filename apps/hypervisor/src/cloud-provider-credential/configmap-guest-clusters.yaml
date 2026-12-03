@@ -1,0 +1,36 @@
+# Which guest clusters get a cloud-provider credential, and where on the hypervisor to find each
+# one's ServiceAccount. Three colon-separated fields per line: the Rancher cluster name, the
+# Harvester namespace holding its virtual machines, and the ServiceAccount inside it.
+#
+# ALL THREE FIELDS ARE THE SAME WORD TODAY and that is not an accident worth collapsing. The
+# cluster name sets the secret name and the authorization annotation, the namespace is the
+# `vmNamespace` its HarvesterConfigs declare, and the ServiceAccount name is forced to equal the
+# cluster name by Rancher's cluster form. Three separate facts that happen to agree. Writing one
+# field and deriving the rest would hide a mismatch rather than report it.
+#
+# A LIST RATHER THAN DISCOVERY, which was the first design and was dropped. Reading the clusters
+# out of Rancher is easy enough; finding each one's VM namespace is not, because that lives on a
+# per-pool HarvesterConfig in a separate API group, and the ServiceAccount name is in neither
+# place. Discovery would have meant two more API grants, a `secret://` URL to parse, and a
+# pool-to-config join written in shell, to replace one reviewable line per cluster.
+#
+# ADDING A CLUSTER MEANS TWO EDITS. The name also goes in
+# ./role-write-cloud-provider-credential.yaml, because RBAC cannot name secrets by pattern. A
+# cluster added here and not there fails with `secrets is forbidden` on its first write, which is
+# loud and specific.
+#
+# THE CLUSTERS THEMSELVES DO NOT APPEAR HERE. Each one's identity is declared in its own repo path,
+# ../../../trust/src/cloud-provider and ../../../access/src/cloud-provider, and delivered to
+# HARVESTER. This bundle goes to RANCHER. Fleet has no way to express a dependency across that
+# boundary, so the two halves meet here instead, and the CronJob is written to tolerate a half that
+# has not arrived yet.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guest-clusters
+  namespace: cloud-provider-credential
+data:
+  # cluster:namespace:serviceaccount
+  clusters: |
+    trust:trust:trust
+    access:access:access

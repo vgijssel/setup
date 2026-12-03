@@ -1,0 +1,66 @@
+# The Harvester-side identity that the access guest cluster's cloud controller manager and CSI
+# driver authenticate as: one ServiceAccount, its long-lived token, and the two bindings that
+# grant it the roles Harvester ships for exactly this purpose. Delivered to HARVESTER, like
+# ../cluster-network and ../node-image, and not to Rancher.
+#
+# THE FULL EXPLANATION LIVES IN ../../../trust/src/cloud-provider/fleet.yaml and is not repeated
+# here, nor is the deadlock chain, which ../cluster/cluster-access.yaml carries. Without this
+# bundle and the `cloud-provider-config` key that names its token, the pool stops after its first
+# machine while reporting a connection problem it does not have.
+#
+# THIS CLUSTER HAS THREE POOLS AND STILL NEEDS ONE OF THESE. The kubelet taint is per node, so all
+# seven machines carry it, but the credential is per CLUSTER: ../cluster/cluster-access.yaml
+# declares a single `machineSelectorConfig` entry with no selector, which matches every pool. One
+# ServiceAccount and one Secret cover `cp`, `cordium` and `octelium-dp` alike.
+#
+# THE TOKEN IS NOT IN GIT, AND IS NOT MINTED BY HAND EITHER.
+# ../../../hypervisor/src/cloud-provider-credential writes it, with a CronJob on Rancher that reads
+# this bundle's ServiceAccount token off Harvester and assembles
+# `fleet-default/harvester-cloud-provider-access` the way the dashboard would. Nothing here is a
+# manual step and nothing needs ordering: the CronJob tolerates a token that has not appeared yet.
+# The `credential` key and both `v2prov-` annotations on that secret are load-bearing and all fail
+# quietly; the sibling header says how, and why this is a second secret rather than a shared one.
+#
+# EVERY NAME IS THIS CLUSTER'S NAME, WHICH IS NOT A CHOICE. Harvester's endpoint derives the token
+# Secret as `<serviceaccount>-token` and both bindings as `<namespace>-<serviceaccount>`, and the
+# cluster form calls it with `serviceAccountName` set to the CLUSTER's name. Matching that is what
+# makes the form adopt these objects instead of creating a parallel set with its own live token.
+#
+# ./clusterrolebinding-access-access.yaml IS CLUSTER-SCOPED and carries a cross-namespace grant as
+# a result. Its own header records what that means, and this is the cluster where it matters most,
+# because this one is the DMZ and `trust` holds OpenBao.
+#
+# `keepResources: true`, because deleting the ServiceAccount invalidates the token already in the
+# Rancher secret, which breaks every PersistentVolumeClaim and LoadBalancer Service on a running
+# cluster until the CronJob's next run notices the replacement. Covers bundle deletion only; a MOVE
+# of this directory additionally needs `helm.sh/resource-policy: keep` on the objects, shipped in an
+# EARLIER sync than the move.
+#
+# NO `helm.takeOwnership`, NO `diff.comparePatches`, and NO ownerReferences on the bindings. The
+# reasons are identical to the sibling bundle's and are set out there.
+labels:
+  fleet.blueora.ng/bundle: access-cloud-provider
+defaultNamespace: access
+keepResources: true
+helm:
+  releaseName: access-cloud-provider
+# The VM namespace these objects live in is created by ../cluster-network, in this same workspace
+# and on this same cluster, so it can be depended on. That is the difference from ../cluster, whose
+# header explains why a bundle delivered to Rancher cannot depend on one delivered to Harvester.
+dependsOn:
+  - selector:
+      matchLabels:
+        fleet.blueora.ng/bundle: access-cluster-network
+# harvester-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends
+# its own catch-all target. The terminal doNotDeploy entry below is what restricts this.
+targetCustomizations:
+  - name: harvester
+    clusterSelector:
+      matchLabels:
+        cluster.blueora.ng/name: harvester
+  # Terminal catch-all. Targets are first-match-wins and a GitRepo APPENDS its own target
+  # after these, so without this a non-matching cluster falls through to it and deploys with
+  # default values. Keeps this bundle off every cluster not named here. See bin/fleet-lint-targets.
+  - name: none
+    doNotDeploy: true
+    clusterSelector: {}

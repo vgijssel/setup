@@ -1,0 +1,35 @@
+# What the trust cluster's cloud controller manager is allowed to do on Harvester, and the reason
+# the trust cluster can have a LoadBalancer Service and a PersistentVolumeClaim at all.
+#
+# `harvesterhci.io:cloudprovider` is shipped by the Harvester chart, so this binds an existing
+# role rather than defining one. Its rules are worth knowing, because together they are the whole
+# contract between a guest cluster and the hypervisor underneath it: full control of
+# `loadbalancer.harvesterhci.io/loadbalancers` and of `persistentvolumeclaims`, `get` and `update`
+# on the KubeVirt `addvolume` and `removevolume` subresources, and read on `virtualmachines`,
+# `virtualmachineinstances` and `pods`. Attaching a volume to a running node is a VM subresource
+# call, which is why a storage driver needs a say over virtual machines.
+#
+# A RoleBinding RATHER THAN A ClusterRoleBinding, which is the important half of this file. Every
+# rule listed is namespaced, so binding the role inside this cluster's VM namespace confines the
+# cloud controller manager to this cluster's own VMs, volumes, and load balancers and leaves the
+# access cluster's untouched. ./clusterrolebinding-trust-trust.yaml is the companion that could not
+# be confined this way, and the fleet.yaml header records what that costs.
+#
+# THE NAME IS `<namespace>-<serviceaccount>`, which is what Harvester's own endpoint derives, and
+# it matters. That endpoint creates this binding only when no binding of that name exists, so
+# matching the name makes an operator who later opens the Rancher cluster form adopt this object
+# instead of creating a parallel grant. Both halves are the cluster's name here, which is why the
+# name repeats itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: trust-trust
+  namespace: trust
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: harvesterhci.io:cloudprovider
+subjects:
+  - kind: ServiceAccount
+    name: trust
+    namespace: trust
