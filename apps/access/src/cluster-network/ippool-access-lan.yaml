@@ -1,7 +1,7 @@
 # The address pool Harvester hands out to the access guest cluster's LoadBalancer Services.
-# 192.168.22.200 to .250, which apps/network/network.md reserves OUTSIDE the VLAN 22 DHCP scope
-# (.100 to .199) for exactly this. Two sources of addresses on one subnet have to be disjoint, and
-# that split is the whole reason the pool is narrower than the subnet.
+# A SINGLE address, 192.168.22.200, out of the .200 to .250 band apps/network/network.md reserves
+# OUTSIDE the VLAN 22 DHCP scope (.100 to .199) for exactly this. Two sources of addresses on one
+# subnet have to be disjoint, and that split is why the reserved band is narrower than the subnet.
 #
 # ─── WITHOUT THIS OBJECT, OCTELIUM'S INGRESS NEVER GETS AN ADDRESS. ─────────────────────────
 # `cloud-provider-name: harvester` in ../cluster/cluster-access.yaml makes
@@ -12,10 +12,37 @@
 # `<pending>` indefinitely with nothing in the guest cluster to explain why, because the controller
 # doing the allocating runs on the hypervisor.
 #
-# Octelium's ingress is a LoadBalancer Service on TCP 443, and it is the destination the Omada
-# gateway's inbound destination NAT points at. So this pool is on the critical path for every
-# connection that reaches the homelab from the internet, and the address it allocates is the one
-# that destination NAT rule has to name.
+# Octelium's ingress is a LoadBalancer Service on TCP 443, and the address allocated here is what
+# the Omada gateway's inbound TCP 443 destination NAT rule has to name. Harvester allocates it and
+# `harvester-cloud-provider` then hands it to kube-vip inside the guest cluster, which claims it by
+# ARP on one node's VLAN 22 interface, so it is an ordinary address on this subnet rather than
+# something the hypervisor routes.
+#
+# ─── A ONE-ADDRESS RANGE IS THE ONLY WAY TO PIN THAT ADDRESS IN GIT. ────────────────────────
+# Nothing on the Kubernetes side can ask for a particular address. `harvester-cloud-provider` reads
+# neither `spec.loadBalancerIP` nor a load-balancer-IP annotation on the Service, and the Harvester
+# `LoadBalancer` object it builds has no address field to set: `spec.ipam` picks an allocation mode
+# and `spec.ipPool` names a pool, while `status.address` and `status.allocatedAddress` are reported,
+# not requested. Pre-creating that `LoadBalancer` object with `spec.ipPool` already set is also out,
+# because its name embeds a CRC of the guest Service's UID, which does not exist until the Service
+# does.
+#
+# So the pool IS the pin. `rangeStart` equals `rangeEnd`, which leaves the allocator exactly one
+# choice and makes the destination NAT rule a constant rather than something to look up after the
+# fact. The cost is real and worth stating plainly: a SECOND LoadBalancer Service in this cluster
+# would sit in `<pending>` forever, with the reason visible only on the hypervisor. That is an
+# acceptable trade here because access publishes everything through Octelium, so the ingress is the
+# only LoadBalancer the cluster is expected to have. Widening `rangeEnd` is the fix if that changes,
+# and it is safe: the allocator looks up the requester in `status.allocatedHistory` and re-requests
+# the same address, so the ingress keeps .200 across the widening. That history is pool STATUS, so
+# deleting and recreating this object is what loses the stickiness, not editing it.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# THIS POOL IS NOT ON THE PATH FOR WIREGUARD, which is the other half of the inbound exposure. The
+# Octelium Gateway Agent is a DaemonSet with `hostNetwork: true` and creates no Service at all, so
+# UDP 53820 is bound on a data-plane node's own address and its destination NAT rule has to name
+# that node rather than an address from this range. apps/network/network.md carries both rules and
+# why they differ.
 #
 # AN IPPool IS CLUSTER-SCOPED, which is why this file declares no namespace even though it ships in
 # a bundle whose `defaultNamespace` is `access`. It also means the name has to be unique across the
@@ -33,11 +60,16 @@
 # correct to write, and `"*"` is the documented form for "any" in this field. Harvester's own
 # default-pool example wildcards all three.
 #
-# `selector.network`, which would additionally constrain the pool to VMs attached to
-# `access/lan-access`, is deliberately NOT set. It would be a second condition that has to match
-# for an address to be issued, and its only benefit is restating something the guest cluster name
-# already implies, because every node in the access cluster is on that one network, by
-# ../cluster/harvesterconfig-access-cp.yaml and its three siblings.
+# `selector.network` is deliberately NOT set, and it is NOT a wildcard-able field like the other
+# two. Harvester compares it to the request's network by plain string equality before it even looks
+# at `scope`, with no wildcard and no empty-means-any on either side, in both its strict and its
+# loose matching mode. The request's network is whatever the guest Service put in the
+# `cloudprovider.harvesterhci.io/network` annotation, recorded once when the `LoadBalancer` object
+# is created and never updated after. Leaving this field out therefore matches exactly one case:
+# a Service that sets no network annotation, so that both sides are the empty string. That is true
+# of Octelium's ingress, which carries no annotations at all. THE DAY A SERVICE HERE SETS THAT
+# ANNOTATION, this pool stops matching and the Service hangs in `<pending>`; the fix is to write the
+# identical network name into this field, not to delete the annotation.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
 # `gateway` is declared because the allocated address is configured on a Harvester-side load
@@ -46,18 +78,29 @@
 # the same precondition as ./networkattachmentdefinition-lan-access.yaml, and the same inert
 # failure mode until then.
 #
-# NO `priority`. It breaks ties between pools whose selectors both match, and these two pools are
-# disjoint by guest cluster.
+# NO `priority`. It breaks ties between pools whose selectors both match, and this cluster's pool
+# and the trust cluster's are disjoint by guest cluster. It is also NOT a route to per-Service
+# address pinning. Harvester picks the single highest-priority matching pool and allocates from only
+# that one, so a high-priority one-address pool next to a wide low-priority one does not fall
+# through when the first is exhausted. It captures every Service in the cluster and starves them.
+#
+# `spec.ipam` is left at its `pool` default rather than `dhcp` on purpose. In `dhcp` mode Harvester
+# allocates nothing and records the sentinel 0.0.0.0, and kube-vip in the guest cluster leases an
+# address itself over a macvlan interface it creates, which is why Harvester documents a macvlan
+# kernel module requirement for guest-cluster load balancing. That address would come out of the
+# VLAN 22 node scope the preceding band deliberately excludes, from a generated MAC that no Omada
+# reservation can be keyed to in advance, on an interface that is rebuilt on failover. A destination
+# NAT rule needs the opposite of all three.
 apiVersion: loadbalancer.harvesterhci.io/v1beta1
 kind: IPPool
 metadata:
   name: access-lan
 spec:
-  description: LoadBalancer addresses for the access guest cluster on VLAN 22
+  description: The Octelium ingress LoadBalancer address for the access guest cluster on VLAN 22
   ranges:
     - subnet: 192.168.22.0/24
       rangeStart: 192.168.22.200
-      rangeEnd: 192.168.22.250
+      rangeEnd: 192.168.22.200
       gateway: 192.168.22.1
   selector:
     scope:

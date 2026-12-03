@@ -6,14 +6,30 @@
 # is worth reading before changing anything here: why `harvester-cloud-provider` cannot allocate an
 # address without a matching pool and how that failure presents, why an IPPool is cluster-scoped and
 # therefore needs a cluster-unique name, why `scope` pins the guest cluster but wildcards the
-# project and namespace, why `selector.network` is deliberately left out, and why there is no
-# `priority`.
+# project and namespace, why `selector.network` is left out and is not a wildcard-able field, why
+# `spec.ipam` is not `dhcp`, and why there is no `priority`.
 #
 # WHAT THIS POOL IS FOR. ../cluster/cluster-trust.yaml turns off RKE2's bundled ingress controller,
 # so OpenBao and Authentik are published on LoadBalancer addresses out of this range rather than
 # through a shared ingress on the nodes' host ports. That makes the pool a prerequisite for this
 # cluster being reachable at all, including by the Octelium reverse tunnel that is the access
 # cluster's only route to OpenBao.
+#
+# ─── THIS RANGE IS WIDE WHERE THE ACCESS ONE IS A SINGLE ADDRESS. ───────────────────────────
+# The access pool holds exactly one address, because the one Service there is named in an inbound
+# destination NAT rule and a pool is the only place an address can be pinned declaratively. That
+# trick does not generalise, because a selector matches a guest CLUSTER and not a Service: two
+# Services in one cluster cannot be given two one-address pools, since Harvester would pick one pool
+# for both. So trust gets a range, and which of OpenBao and Authentik lands on .200 depends on which
+# Service the cloud provider reconciles first.
+#
+# That matters because `openbao.lan.blueora.ng` is an unproxied Cloudflare A record pointing at a
+# private address, so the address has to be known before the record can be written. Read the
+# allocated addresses off the Services once, then write them into the Cloudflare records and into
+# apps/network/network.md. They are stable afterwards: the allocator looks a requester up in
+# `status.allocatedHistory` and re-requests the address it had, so recreating a Service reclaims it.
+# Deleting and recreating THIS object is what loses that history.
+# ────────────────────────────────────────────────────────────────────────────────────────────
 #
 # A LoadBalancer address here is reachable from the home VLANs through the Omada gateway and, unlike
 # VLAN 22, receives NO inbound destination NAT. VLAN 21 is egress-only from the internet's point of

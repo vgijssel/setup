@@ -273,21 +273,52 @@ Default **deny** between VLANs. Rules belong to the class, not the device:
 
 ### Inbound from the internet (destination NAT)
 
-One forward, to the access cluster, from the homelab's public address:
+Two forwards, both to the access cluster, from the homelab's public address. They do **not** share a
+destination, because Octelium's two public entry points are different kinds of object:
 
 | WAN port | Destination | Purpose |
 |----------|-------------|---------|
-| TCP 443 | Octelium ingress LoadBalancer in `192.168.22.200` to `.250` | the portal, clientless access, and the anonymous Authentik login Service |
-| UDP 53820 | the same | WireGuard |
+| TCP 443 | `192.168.22.200`, the Octelium ingress LoadBalancer address | the portal, clientless access, and the anonymous Authentik login Service |
+| UDP 53820 | one data-plane node's **own** address on VLAN 22 | WireGuard |
 
-Octelium's data-plane nodes sit behind this NAT rather than holding the public address themselves,
-so the Gateway Agent has to *discover* that address rather than read it off an interface. Where the
-discovery gets it wrong, the override is the node annotation
-`octelium.com/override-gw-ip=<PUBLIC_IP>`, which takes precedence over auto-detection. It is a
-fallback and not a prerequisite, and because it is an annotation rather than a label, no Rancher
-machine pool can set it: it is applied after a node joins. The pools themselves are declared in
-`apps/access/src/cluster/cluster-access.yaml`, where `octelium-dp` is the only pool this forward
-reaches.
+TCP 443 reaches a Kubernetes `LoadBalancer` Service, so it has an address of its own out of
+`apps/access/src/cluster-network/ippool-access-lan.yaml`. Harvester allocates that address and
+`harvester-cloud-provider` hands it to kube-vip *inside* the guest cluster, which claims it by ARP
+on one node's VLAN 22 interface. It is therefore an ordinary address on this subnet and needs no
+route beyond the one the gateway already has.
+
+That address is a constant rather than something to read off the cluster, because the pool it comes
+from holds exactly one address. Nothing on the Kubernetes side can request a particular address:
+`harvester-cloud-provider` ignores `spec.loadBalancerIP`, and the Harvester object it creates
+reports an address instead of accepting one, so a one-address pool is the only way to pin it in
+git. The same file explains why that does not generalise to the trust cluster.
+
+UDP 53820 has no Service and so no address of its own. The Gateway Agent is a DaemonSet with
+`hostNetwork: true`, which binds WireGuard on the data-plane node itself, so the forward has to name
+that node. Two consequences follow, and both are load-bearing:
+
+- **The target node needs a reserved address.** Nodes take DHCP leases from the VLAN 22 scope, and a
+  forward that names a lease is a forward that breaks on renewal. Reserve the data-plane node by MAC
+  in Omada before writing the forward.
+- **One public address and one port reach exactly one Gateway.** Octelium creates one Gateway per
+  data-plane node, each with its own WireGuard key pair and its own slice of the Service CIDRs,
+  while the WireGuard port is a single cluster-wide value rather than a per-Gateway one. A client
+  installs every Gateway as a separate peer and dials each at that Gateway's advertised address, so
+  behind one public address every Gateway advertises the same `address:port` and only the one the
+  forward names can complete a handshake. A second data-plane node serves clients already inside the
+  network, not clients arriving from the internet.
+
+Because the data-plane nodes sit behind this NAT rather than holding the public address themselves,
+the Gateway Agent has to *discover* that address. It resolves in order: the
+`octelium.com/override-gw-ip` annotation, then the explicit `octelium.com/public-ipv4` and
+`octelium.com/public-ip` annotations, then the node's `ExternalIP`, then the default route's
+interface, and finally public HTTP echo services. Every source except the first rejects private
+addresses, so here the echo services are what answer, and they return the WAN address, which is the
+wanted one. The override is a fallback for when that is wrong rather than a prerequisite, and
+because it is an annotation rather than a label, no Rancher machine pool can set it: it is applied
+after a node joins. The pools themselves are declared in
+`apps/access/src/cluster/cluster-access.yaml`, where `octelium-dp` is the only pool these forwards
+reach.
 
 This is the only inbound forward in the network, and VLAN 22 is the only VLAN that terminates
 it. A dynamic WAN address needs DDNS, since the Octelium cluster domain must resolve to it.
@@ -362,7 +393,7 @@ internet policy) at the price of losing Sonos peering.
 
 The media cluster runs as VMs on Harvester with its service IP in `192.168.80.200`–`.250`.
 Because `*.vgijssel.nl` is a Cloudflare wildcard that answers at **arbitrary depth**, a name
-like `jellyfin.media.vgijssel.nl` resolves publicly by default — which is the wrong answer
+like `jellyfin.media.vgijssel.nl` resolves publicly by default, which is the wrong answer
 for anything on-site. It needs **three horizons**:
 
 | Client location | Resolves to | Path |
