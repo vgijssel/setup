@@ -190,15 +190,16 @@
 # property of the Kubernetes cluster that has to be right BEFORE that command runs, because most of
 # them cannot be changed afterwards. Still outside git, in order:
 #   1. the Harvester cloud credential, by hand, once;
-#   2. the cloud-provider credential, by hand, once, out of the ServiceAccount token
-#      ../cloud-provider/ creates. Its fleet.yaml holds the command. Unlike the cloud credential
-#      this one is per-cluster, and the cluster does not finish provisioning without it;
-#   3. VLAN 22 in Omada, with the destination NAT for TCP 443 and UDP 53820 and a DDNS name for the
+#   2. VLAN 22 in Omada, with the destination NAT for TCP 443 and UDP 53820 and a DDNS name for the
 #      cluster domain, per apps/network/network.md;
-#   4. PostgreSQL and Redis, which Octelium requires as its primary and secondary stores. Their
+#   3. PostgreSQL and Redis, which Octelium requires as its primary and secondary stores. Their
 #      credentials belong in the Bootstrap file, which is a secret and so is also not in git;
-#   5. `octops init <domain> --bootstrap <file>`, then `octops install-package <domain> --package
+#   4. `octops init <domain> --bootstrap <file>`, then `octops install-package <domain> --package
 #      cordium`.
+# The `cloud-provider-config` credential below is NOT on that list, and was for a while. It is the
+# one thing here the cluster cannot finish provisioning without, so a runbook was the wrong home
+# for it. ../../../hypervisor/src/cloud-provider-credential writes it now, out of the ServiceAccount
+# token ../cloud-provider creates, on a timer and with no step for anybody to miss.
 # Data-plane nodes additionally sit behind the NAT rather than holding the public address, so the
 # Gateway Agent's public-address discovery is what has to resolve correctly; the
 # `octelium.com/override-gw-ip` node annotation is the override for when it does not, and a node

@@ -99,13 +99,19 @@
 # THE VALUE IS A `secret://` REFERENCE, so the token stays out of git. The Secret it names holds
 # the credential under the key `credential` and carries the annotation
 # `v2prov-secret-authorized-for-cluster: trust`; Rancher's planner reads exactly those two things
-# and reports a secret missing either as a missing config rather than a denied one. The
-# ServiceAccount and the two bindings it authenticates as ARE in git, in
-# ../cloud-provider/, whose fleet.yaml header carries the one-time command to mint the Secret.
-# A plaintext kubeconfig here would be worse than useless now: the
+# and reports a secret missing either as a missing config rather than a denied one.
+#
+# NOTHING ABOUT THAT IS A MANUAL STEP ANY MORE. The ServiceAccount and the two bindings it
+# authenticates as are in git, in ../cloud-provider, and the Secret itself is assembled by
+# ../../../hypervisor/src/cloud-provider-credential, a CronJob on Rancher that makes the same call
+# the dashboard makes and converges on the token this cluster's own bundle produced. For a while
+# this header carried the command to mint it by hand instead, which was a runbook standing in front
+# of the one thing the cluster cannot provision without.
+#
+# A PLAINTEXT KUBECONFIG HERE WOULD BE WORSE THAN USELESS. The
 # `HarvesterCloudProviderConfigMigrated` condition on this cluster is already True and the migrator
-# short-circuits on it, so the value would never be moved into a Secret and would simply sit in
-# git in the clear.
+# short-circuits on it, so the value would never be moved into a Secret and would simply sit in git
+# in the clear.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
 # `global.cattle.clusterName` MUST be the guest cluster's name. The chart turns it into the

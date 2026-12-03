@@ -17,48 +17,32 @@
 # declares a single `machineSelectorConfig` entry with no selector, which matches every pool. One
 # ServiceAccount and one Secret cover `cp`, `cordium` and `octelium-dp` alike.
 #
-# ─── THE TOKEN-BEARING KUBECONFIG IS NOT IN GIT, AND MUST BE CREATED ONCE. ───────────────────
-# Run this once, after this bundle has synced. On HARVESTER:
-# ```
-#   CA=$(kubectl -n access get secret cloud-provider-token -o jsonpath='{.data.ca\.crt}')
-#   TOKEN=$(kubectl -n access get secret cloud-provider-token -o jsonpath='{.data.token}' | base64 -d)
-#   cat > cloud-provider-config <<EOF
-#   apiVersion: v1
-#   kind: Config
-#   current-context: default
-#   clusters:
-#   - name: default
-#     cluster:
-#       certificate-authority-data: ${CA}
-#       server: https://192.168.20.9:6443
-#   contexts:
-#   - name: default
-#     context: {cluster: default, namespace: access, user: default}
-#   users:
-#   - name: default
-#     user: {token: ${TOKEN}}
-#   EOF
-# ```
+# ─── THE TOKEN-BEARING KUBECONFIG IS NOT IN GIT, AND IS NOT MINTED BY HAND EITHER. ───────────
+# `cloud-provider-config` in ../cluster/cluster-access.yaml is a `secret://` reference, so the
+# credential is a Secret on RANCHER. ../../../hypervisor/src/cloud-provider-credential writes it,
+# with a CronJob that reads this bundle's ServiceAccount token off Harvester and assembles
+# `fleet-default/harvester-cloud-provider-access` the way the dashboard would. Nothing here is a
+# manual step, and nothing here needs to run in a particular order: the CronJob tolerates a token
+# that has not appeared yet and converges on a later run.
 #
-# Then, on RANCHER:
-# ```
-#   kubectl -n fleet-default create secret generic harvester-cloud-provider-access \
-#     --from-file=credential=cloud-provider-config
-#   kubectl -n fleet-default annotate secret harvester-cloud-provider-access \
-#     v2prov-secret-authorized-for-cluster=access
-# ```
-#
-# The `credential` key and the annotation are both load-bearing and both fail quietly. The sibling
-# header explains why, along with why this is a second secret rather than a shared one.
+# The `credential` key and both `v2prov-` annotations are load-bearing and all fail quietly. The
+# sibling header explains why, along with why this is a second secret rather than a shared one.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
-# ./clusterrolebinding-access-cloud-provider.yaml IS CLUSTER-SCOPED and carries a cross-namespace
-# grant as a result. Its own header and the sibling bundle's record what that means.
+# THE NAMES ARE ALL THIS CLUSTER'S NAME, which reads oddly and is not a choice. Harvester's
+# endpoint derives the token Secret as `<serviceaccount>-token` and both bindings as
+# `<namespace>-<serviceaccount>`, and the Rancher cluster form calls it with `serviceAccountName`
+# set to the CLUSTER's name. Matching that is what makes the form adopt these objects instead of
+# creating a parallel set beside them. The sibling header has the longer version.
+#
+# ./clusterrolebinding-access-access.yaml IS CLUSTER-SCOPED and carries a cross-namespace grant as
+# a result. Its own header and the sibling bundle's record what that means; this is the cluster
+# where it matters most, because this one is the DMZ and `trust` holds OpenBao.
 #
 # `keepResources: true`, because deleting the ServiceAccount invalidates the token already
 # embedded in the Rancher secret, which breaks every PersistentVolumeClaim and LoadBalancer
-# Service on a running cluster, and recovery is the manual minting step in this header rather than
-# a re-sync. Covers bundle deletion only; a MOVE of this directory additionally needs
+# Service on a running cluster until the CronJob's next run notices the replacement token. Covers
+# bundle deletion only; a MOVE of this directory additionally needs
 # `helm.sh/resource-policy: keep` on the objects, shipped in an EARLIER sync than the move.
 #
 # NO `helm.takeOwnership`, NO `diff.comparePatches`, and NO ownerReferences on the bindings. The

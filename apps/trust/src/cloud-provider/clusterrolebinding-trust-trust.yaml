@@ -1,5 +1,5 @@
 # What the trust cluster's CSI driver is allowed to do on Harvester. The companion to
-# ./rolebinding-trust-cloud-provider.yaml, and the one of the pair that is CLUSTER-SCOPED.
+# ./rolebinding-trust-trust.yaml, and the one of the pair that is CLUSTER-SCOPED.
 #
 # IT HAS TO BE CLUSTER-SCOPED, because `harvesterhci.io:csi-driver` reads `storageclasses` and
 # `volumeattachments`, and both are cluster-scoped kinds that no RoleBinding can grant. The rest
@@ -21,16 +21,18 @@
 # THE NAME IS `<namespace>-<serviceaccount>`, matching what Harvester's endpoint derives, so the
 # cluster form adopts this binding rather than adding a second one. Unlike the RoleBinding, this
 # object is cluster-scoped, so that name is also the thing keeping it distinct from the access
-# cluster's copy. Two guest clusters cannot both be called `cloud-provider` here.
+# cluster's copy. A ServiceAccount named after its cluster is what makes that collision impossible;
+# two guest clusters both using an account called `cloud-provider` would derive the same name here
+# and one would silently rebind the other's grant.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: trust-cloud-provider
+  name: trust-trust
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: harvesterhci.io:csi-driver
 subjects:
   - kind: ServiceAccount
-    name: cloud-provider
+    name: trust
     namespace: trust
