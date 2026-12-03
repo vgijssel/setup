@@ -1,0 +1,37 @@
+# The guest OS image the access cluster's nodes boot from. The sibling of
+# apps/trust/src/node-image, which carries the reasoning for every choice below: why the image is
+# its own bundle rather than a file in ../cluster-network or ../cluster, why it dependsOn
+# hypervisor-config, and why each guest cluster keeps its own copy instead of sharing one image in
+# `harvester-public`.
+#
+# The independence that per-cluster images buy is most visible on this side. This is the DMZ, the
+# only VLAN terminating inbound destination NAT from the public address, so it is the cluster
+# whose node OS should take a security update first and prove it before the root of trust follows.
+# A shared image would make that one step instead of two.
+#
+# NO `helm.takeOwnership` and NO `diff.comparePatches`, for the reasons recorded in the trust
+# sibling. `keepResources`, because an image on the backing-image backend cannot be deleted while
+# a node's root disk is a thin delta on it.
+labels:
+  fleet.blueora.ng/bundle: access-node-image
+defaultNamespace: access
+keepResources: true
+helm:
+  releaseName: access-node-image
+dependsOn:
+  - selector:
+      matchLabels:
+        fleet.blueora.ng/bundle: hypervisor-config
+# harvester-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends
+# its own catch-all target. The terminal doNotDeploy entry below is what restricts this.
+targetCustomizations:
+  - name: harvester
+    clusterSelector:
+      matchLabels:
+        cluster.blueora.ng/name: harvester
+  # Terminal catch-all. Targets are first-match-wins and a GitRepo APPENDS its own target
+  # after these, so without this a non-matching cluster falls through to it and deploys with
+  # default values. Keeps this bundle off every cluster not named here. See bin/fleet-lint-targets.
+  - name: none
+    doNotDeploy: true
+    clusterSelector: {}

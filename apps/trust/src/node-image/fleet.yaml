@@ -1,0 +1,60 @@
+# The guest OS image the trust cluster's nodes boot from. Its own bundle rather than a file in
+# ../cluster-network, because it needs a dependsOn that the network bundle deliberately does not
+# have, and rather than a file in ../cluster, because that bundle targets Rancher and this object
+# is a Harvester object.
+#
+# dependsOn hypervisor-config: the backing image is provisioned through `longhorn-ssd`, whose
+# parameters the image also copies into the per-image storage class. The selector is by label, so
+# the dependency survives the two bundles living in different apps. This is the same reason
+# apps/smarthome/src/haos-image carries it.
+#
+# NO dependsOn on trust-cluster-network, even though the `trust` namespace comes from there.
+# Fleet resolves a dependsOn selector inside the GitRepo's own workspace, and both bundles are
+# built by the same `setup-harvester` GitRepo in `fleet-default`, so the dependency would resolve.
+# It is left out because it would be false comfort: a bundle whose namespace is missing fails its
+# apply and retries, which converges on its own, whereas the storage class dependency named
+# earlier is the one that cannot converge, because a per-image storage class derived from a
+# missing class is not retried.
+#
+# ONE IMAGE PER CLUSTER, NOT ONE SHARED IMAGE IN `harvester-public`. A shared image would
+# download once instead of twice and save about 1.8 GiB of replicated SSD. It is not worth it
+# here. A node OS image is specific to a guest cluster rather than part of the hypervisor fabric,
+# which is the same split that put the VM network in this project instead of apps/hypervisor. It
+# also keeps the node OS of a DMZ cluster and the node OS of the root of trust independently
+# upgradable, so a kernel can be staged on `access` for a week before `trust` takes it.
+#
+# NO `helm.takeOwnership`. The image is created by this bundle rather than adopted.
+#
+# NO `diff.comparePatches`. Harvester's image controller writes the detected image type, the
+# display name, the OS type, the size and the virtual size, plus a `storageClassName` annotation
+# it keeps in step with `spec.targetStorageClassName`. None of that is declared below, and Fleet
+# compares only the fields a manifest declares. The measured evidence is in
+# apps/hypervisor/src/config/fleet.yaml.
+#
+# `keepResources`, because deleting this bundle would delete the image, and an image on the
+# backing-image backend cannot be deleted while a VM disk is a thin delta on it. Deleting the
+# bundle would therefore either hang on the finalizer or, worse, succeed after the nodes were
+# already gone and leave the cluster unable to replace a node.
+labels:
+  fleet.blueora.ng/bundle: trust-node-image
+defaultNamespace: trust
+keepResources: true
+helm:
+  releaseName: trust-node-image
+dependsOn:
+  - selector:
+      matchLabels:
+        fleet.blueora.ng/bundle: hypervisor-config
+# harvester-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends
+# its own catch-all target. The terminal doNotDeploy entry below is what restricts this.
+targetCustomizations:
+  - name: harvester
+    clusterSelector:
+      matchLabels:
+        cluster.blueora.ng/name: harvester
+  # Terminal catch-all. Targets are first-match-wins and a GitRepo APPENDS its own target
+  # after these, so without this a non-matching cluster falls through to it and deploys with
+  # default values. Keeps this bundle off every cluster not named here. See bin/fleet-lint-targets.
+  - name: none
+    doNotDeploy: true
+    clusterSelector: {}

@@ -1,0 +1,82 @@
+# The trust guest cluster itself: a `provisioning.cattle.io` Cluster and the HarvesterConfig its
+# machine pool points at. Delivered to RANCHER, not to Harvester, which is the whole reason this
+# is a separate bundle from ../cluster-network and ../node-image.
+#
+# WHY RANCHER AND NOT HARVESTER. A provisioning Cluster is a Rancher object, read by Rancher's
+# cluster and machine controllers, and it lives in the `fleet-default` workspace on Rancher's own
+# cluster. Rancher then drives Harvester through the cloud credential to create the VMs. Applying
+# this to Harvester would not create a cluster; Harvester's embedded `fleet-local` holds only its
+# own `mcc-*` bundles, and its API would accept these objects into a namespace where no controller
+# reads them. That mistake is cheap to make and expensive to diagnose, so: the selector below
+# matches `rancher`, and the GitRepo that reaches `rancher` is
+# apps/hypervisor/src/rancher-gitrepos/gitrepo-setup-rancher.yaml in `fleet-local`.
+#
+# `defaultNamespace: fleet-default` is load-bearing and is NOT Fleet's own workspace for this
+# bundle. Fleet delivers this bundle through the `fleet-local` workspace, while the objects it
+# creates must land in `fleet-default`, because that is the workspace whose Fleet clusters
+# Rancher provisions into. Both namespaces already exist on Rancher's cluster, so nothing here
+# creates one.
+#
+# NO dependsOn, AND THE ORDERING STILL MATTERS. The namespace and VM network in
+# ../cluster-network and the OS image in ../node-image all have to exist on HARVESTER before the
+# first VM is admitted. None of them can be depended on from here, because Fleet resolves a
+# dependsOn selector inside the GitRepo's own workspace and those three bundles reach Harvester
+# by the `setup-harvester` GitRepo in `fleet-default`. A same-named Bundle does exist in
+# `fleet-local`, because both GitRepos read `paths: [apps]` and so both build every bundle in the
+# repo, but that copy deploys nowhere thanks to its terminal doNotDeploy entry, and a bundle that
+# deploys nowhere reports Ready. Depending on it would therefore be worse than depending on
+# nothing: it would look like a guard and never be one.
+#
+# What makes the missing ordering safe is that Rancher retries. A machine whose image or network
+# is absent fails to create its VM and is requeued, so the cluster converges once the Harvester
+# side lands rather than needing to be recreated. The one thing to check if nodes sit in
+# Provisioning is the Harvester side, in this order: the VLAN is tagged in Omada, the NAD reports
+# connectivity, the image finished importing.
+#
+# `keepResources: true`, and this is the most consequential line in the file. Fleet installs a
+# bundle as a Helm release, so deleting the bundle uninstalls the release, and deleting a
+# provisioning Cluster DELETES THE GUEST CLUSTER: three VMs, their root disks and the etcd
+# database holding everything OpenBao and Authentik own. The repo has already recorded that
+# renaming a bundle's path deletes its objects, which is the realistic way this happens by
+# accident. keepResources covers bundle deletion only, so a later MOVE of this directory still
+# needs `helm.sh/resource-policy: keep` on the objects themselves, shipped in an EARLIER sync
+# than the move, for the reason spelled out in apps/hypervisor/src/rancher-gitrepos/fleet.yaml.
+#
+# correctDrift IS ON for this GitRepo, which is the intended behaviour and also a trap worth
+# naming: a machine pool scaled or resized in the Rancher UI is reverted within the minute. Node
+# count, CPU, memory, disk, and Kubernetes version are changed HERE, in a commit, or not at all.
+#
+# NO `helm.takeOwnership`. Both objects are created by this bundle rather than adopted, so the
+# ownership check stays on and would catch a collision with a cluster somebody created by hand
+# under the same name.
+#
+# NO `diff.comparePatches`. Rancher's webhook and cluster controller write a great deal onto a
+# provisioning Cluster: the upgrade strategy, drain options, agent deployment customizations, the
+# registries block, finalizers, and a dozen annotations. None of that is declared below, and Fleet
+# compares only the fields a manifest declares. Three-way merge then leaves controller-added keys
+# alone, including keys added inside the `machinePools` list, as long as this file does not change
+# them. The measured evidence for the declared-fields-only rule is in
+# apps/hypervisor/src/config/fleet.yaml.
+#
+# NO `ignore.conditions`, because this bundle's readiness is a real signal. A provisioning
+# Cluster's Ready condition is a fact about this cluster rather than a roll-up of other objects,
+# which is the distinction apps/hypervisor/src/rancher-config/fleet.yaml had to learn twice.
+labels:
+  fleet.blueora.ng/bundle: trust-cluster
+defaultNamespace: fleet-default
+keepResources: true
+helm:
+  releaseName: trust-cluster
+# rancher-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends
+# its own catch-all target. The terminal doNotDeploy entry below is what restricts this.
+targetCustomizations:
+  - name: rancher
+    clusterSelector:
+      matchLabels:
+        cluster.blueora.ng/name: rancher
+  # Terminal catch-all. Targets are first-match-wins and a GitRepo APPENDS its own target
+  # after these, so without this a non-matching cluster falls through to it and deploys with
+  # default values. Keeps this bundle off every cluster not named here. See bin/fleet-lint-targets.
+  - name: none
+    doNotDeploy: true
+    clusterSelector: {}

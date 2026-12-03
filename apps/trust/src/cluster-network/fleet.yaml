@@ -1,7 +1,10 @@
-# The Harvester-side prerequisites for the trust guest cluster: the namespace its VMs live in
-# and the VLAN 21 VM network they attach to. Both must EXIST BEFORE the cluster is provisioned,
-# because Rancher's Harvester node driver places machines into a namespace it does not create and
-# selects a VM network by `<namespace>/<name>`.
+# The Harvester-side prerequisites for the trust guest cluster: the namespace its VMs live in, the
+# VLAN 21 VM network they attach to, and the address pool its LoadBalancer Services draw from. The
+# first two must EXIST BEFORE the cluster is provisioned, because Rancher's Harvester node driver
+# places machines into a namespace it does not create and selects a VM network by
+# `<namespace>/<name>`. The IPPool is needed later, at the point the first Service of type
+# LoadBalancer appears, and it is here rather than in its own bundle because it is a Harvester
+# object scoped to this one guest cluster, the same category as the other two.
 #
 # WHY THIS LIVES IN apps/trust RATHER THAN apps/hypervisor. A Rancher GitRepo derives a Bundle's
 # name from its PATH, so moving this file later deletes the old Bundle, and deleting a Bundle
@@ -33,6 +36,11 @@
 labels:
   fleet.blueora.ng/bundle: trust-cluster-network
 defaultNamespace: trust
+# `keepResources`, for the same reason the two sibling bundles carry it. Deleting this bundle would
+# take the namespace with it, and a Harvester namespace holds the guest cluster's VMs and their root
+# disks. Covers bundle deletion only; a MOVE of this directory additionally needs
+# `helm.sh/resource-policy: keep` on the objects, shipped in an EARLIER sync than the move.
+keepResources: true
 helm:
   releaseName: trust-cluster-network
 # harvester-ONLY. The selector alone restricts nothing under a Rancher GitRepo, which appends

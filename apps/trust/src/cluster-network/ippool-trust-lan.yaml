@@ -1,0 +1,79 @@
+# The address Harvester hands out to the trust guest cluster's LoadBalancer Services.
+# A SINGLE address, 192.168.21.200, out of the .200 to .250 band apps/network/network.md reserves
+# OUTSIDE the VLAN 21 DHCP scope (.100 to .199) for exactly this.
+#
+# The sibling apps/access/src/cluster-network/ippool-access-lan.yaml carries the full reasoning and
+# is worth reading before changing anything here: why `harvester-cloud-provider` cannot allocate an
+# address without a matching pool and how that failure presents, why an IPPool is cluster-scoped and
+# therefore needs a cluster-unique name, why `scope` pins the guest cluster but wildcards the
+# project and namespace, why `selector.network` is left out and is not a wildcard-able field, why
+# `spec.ipam` is not `dhcp`, and why there is no `priority`.
+#
+# WHAT THIS POOL IS FOR. This address is how anything reaches the trust cluster. OpenBao and
+# Authentik are published on it, which makes the pool a prerequisite for the cluster being reachable
+# at all, including by the Octelium reverse tunnel that is the access cluster's only route to
+# OpenBao.
+#
+# ─── ONE ADDRESS, BECAUSE THIS CLUSTER GETS ONE INGRESS CONTROLLER. ─────────────────────────
+# `rangeStart` equals `rangeEnd`, so the allocator has exactly one choice and 192.168.21.200 is a
+# constant that apps/network/network.md and the Cloudflare records can name, rather than something
+# to read off the cluster after the fact. A pool is the ONLY place an address can be pinned
+# declaratively: nothing on the Kubernetes side can request one, for the reasons the access sibling
+# sets out. A pool selector also matches a guest CLUSTER and not a Service, so this pins the
+# cluster's single address and could never have pinned one address per Service.
+#
+# DECIDED 2026-12-03. OpenBao and Authentik are published through ONE ingress controller holding
+# this address, both on :443, routed by hostname. ../cluster/cluster-trust.yaml's
+# `ingress-controller: [none]` turns off RKE2's BUNDLED Traefik, which is a DaemonSet on host ports
+# and therefore cannot hold a single address. The controller that does is deployed from this repo
+# instead, as a Deployment with a `LoadBalancer` Service. It does not exist in this directory yet,
+# and neither do OpenBao and Authentik, so this pool is sized for it in advance.
+#
+# THE INGRESS NEEDS A CERT THAT ONLY OPENBAO CAN ISSUE, AND THAT IS NOT A DEADLOCK. OpenBao serves a
+# private CA on purpose (public certs need ACME DNS-01, which needs the Cloudflare token, which is
+# stored in OpenBao), so terminating TLS for `openbao.lan.blueora.ng` depends on the thing being
+# fronted. The break is `kubectl port-forward`, which goes apiserver to kubelet to pod and touches
+# neither this pool nor kube-vip nor the ingress: reach OpenBao directly, unseal, restore the raft
+# snapshot, and let it issue the certificate the ingress then serves. A cold start already requires
+# one manual step in any case. After that there is no cycle at all, because the cert is a Secret in
+# etcd that the controller reads without OpenBao being up, and a SEALED OpenBao still
+# answers `/v1/sys/unseal` over TLS, so even unsealing can go through the ingress. The cycle returns
+# only on a from-scratch etcd restore, which is the port-forward path anyway.
+#
+# What the terminating ingress does cost: it sees OpenBao tokens in plaintext, so it joins OpenBao's
+# blast radius. That is why the privileged break-glass stays `port-forward`, which bypasses it.
+# `IngressRouteTCP` with `tls.passthrough: true` and a `HostSNI` rule avoids it, giving one address
+# and both names on :443 with no cert in the proxy, at the price of no HTTP-level routing. Worth
+# revisiting if the token exposure ever becomes the binding constraint.
+#
+# NOT NEEDED HERE, BUT WORTH KNOWING: a single address does not cap a cluster at one LoadBalancer
+# Service. `cloudprovider.harvesterhci.io/primary-service: <namespace>/<name>` makes a Service a
+# secondary that is handed the primary's address instead of allocating its own, subject to
+# non-overlapping ports (`checkPortOverlap`), the primary already having an ingress IP, and no
+# chaining. That is the escape hatch if something here ever has to sit beside the ingress rather
+# than behind it.
+#
+# Allocation is sticky, which is what makes the single address survive churn: the allocator looks a
+# requester up in `status.allocatedHistory` and re-requests the address it had. That history is pool
+# STATUS, so deleting and recreating THIS object loses it; editing it does not.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# A LoadBalancer address here is reachable from the home VLANs through the Omada gateway and, unlike
+# VLAN 22, receives NO inbound destination NAT. VLAN 21 is egress-only from the internet's point of
+# view; the ACL that governs what may reach these addresses is in apps/network/network.md.
+apiVersion: loadbalancer.harvesterhci.io/v1beta1
+kind: IPPool
+metadata:
+  name: trust-lan
+spec:
+  description: The shared LoadBalancer address for the trust guest cluster on VLAN 21
+  ranges:
+    - subnet: 192.168.21.0/24
+      rangeStart: 192.168.21.200
+      rangeEnd: 192.168.21.200
+      gateway: 192.168.21.1
+  selector:
+    scope:
+      - guestCluster: trust
+        namespace: "*"
+        project: "*"

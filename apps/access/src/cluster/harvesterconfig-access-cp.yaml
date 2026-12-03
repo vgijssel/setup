@@ -1,0 +1,74 @@
+# The VM template for the access cluster's `cp` pool: both control planes and every workload that
+# is not a Gateway or a Workspace, three nodes at 4 vCPU and 8 GiB with a 40 GiB root disk.
+# ./cluster-access.yaml points at this object by name through `machineConfigRef`.
+#
+# ─── ONE HarvesterConfig PER POOL, AND THEY CANNOT BE SHARED. ───────────────────────────────
+# This file and its two siblings here are near-identical on purpose. A HarvesterConfig is the VM
+# template Rancher's machine controller instantiates, and it carries the size of the machine, so
+# two pools with different sizes cannot reference one object. Even where two pools happen to agree
+# on size today, sharing one template would mean a change intended for one pool silently resizing
+# the other, so each pool gets its own:
+#
+#   nc-access-cp           3 × 4 vCPU / 8 GiB / 40 GiB   etcd, Kubernetes CP, Octelium CP, the rest
+#   nc-access-octelium-dp  2 × 2 vCPU / 4 GiB / 40 GiB   Octelium Gateways
+#   nc-access-cordium      2 × 4 vCPU / 8 GiB / 80 GiB   Cordium Workspaces
+#
+# The `nc-` prefix is what the Rancher dashboard generates for a node config and is kept so that an
+# object created here and one created through the UI look the same.
+#
+# WHAT IS IDENTICAL ACROSS ALL THREE, and deliberately so: the OS image, the VM network, the target
+# namespace, the SSH user and the cloud-init block. Every node in the cluster runs the same Ubuntu
+# 24.04 image on the same VLAN 22 network, which is what makes a pool a scheduling distinction
+# rather than a second platform to maintain. Three references point at the `access` namespace and
+# all three must resolve there: the OS image from ../node-image, the `lan-access` VM network from
+# ../cluster-network, and `vmNamespace` itself.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# The sibling apps/trust/src/cluster/harvesterconfig-trust-pool1.yaml carries the full reasoning
+# for the fields themselves and is worth reading before changing anything here: why they sit at the
+# ROOT rather than under `spec`, why the Harvester connection and SSH key are deliberately absent,
+# why `diskInfo` and `networkInfo` are declared as JSON instead of the flat
+# `imageName`/`diskSize`/`networkName` fields (the dashboard migrates the flat form and the JSON
+# form takes precedence, so the flat form drifts silently), why `sshUser` must be `ubuntu`, and why
+# the qemu-guest-agent cloud-init block is a provisioning dependency rather than a convenience.
+#
+# WHY THIS POOL IS THE ONE TO WATCH, AND WHY IT IS 4 vCPU AND 8 GiB. 4 GiB is the documented floor
+# for a node carrying etcd and the Kubernetes control plane alone, and a control plane under memory
+# pressure evicts its own static pods. These three nodes carry considerably more than that. They are
+# the only pool with `workerRole` that is not reserved by a node-mode label, which makes them the
+# default destination for everything the other two pools exclude, starting with Octelium's own
+# control plane through the `octelium.com/node-mode-controlplane` label, then the PostgreSQL and
+# Redis stores Octelium requires, and any future workload nobody has placed deliberately. Doubling
+# both numbers off the etcd floor is what pays for that. `memorySize` here remains the first number
+# in this directory to raise, and the symptom to watch for is etcd write latency rather than an
+# out-of-memory eviction.
+#
+# These nodes are NOT protected by Rancher's role-based taints, because `workerRole` is what lets
+# Octelium's control plane land here and Rancher reconciles those taints away from any pool holding
+# a worker role. ./cluster-access.yaml explains what replaces them: the two genuinely risky
+# workloads, Octelium's Gateways and Cordium's Workspaces, select their nodes by labels this pool
+# does not carry, so the Kubernetes scheduler is what keeps them off rather than a taint.
+#
+# Ubuntu 24.04 is not interchangeable on this cluster. Cordium requires cgroup v2, which Ubuntu
+# enables by default from 24.04 onward.
+apiVersion: rke-machine-config.cattle.io/v1
+kind: HarvesterConfig
+metadata:
+  name: nc-access-cp
+  namespace: fleet-default
+cpuCount: "4"
+memorySize: "8"
+diskInfo: '{"disks":[{"imageName":"access/node-ubuntu-2404","bootOrder":1,"size":40,"bus":"virtio"}]}'
+networkInfo: '{"interfaces":[{"networkName":"access/lan-access","model":"virtio"}]}'
+sshUser: ubuntu
+vmNamespace: access
+userData: |
+  #cloud-config
+  package_update: true
+  packages:
+    - qemu-guest-agent
+  runcmd:
+    - - systemctl
+      - enable
+      - "--now"
+      - qemu-guest-agent.service
