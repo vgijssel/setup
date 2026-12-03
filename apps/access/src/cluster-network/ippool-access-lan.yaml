@@ -29,13 +29,18 @@
 #
 # So the pool IS the pin. `rangeStart` equals `rangeEnd`, which leaves the allocator exactly one
 # choice and makes the destination NAT rule a constant rather than something to look up after the
-# fact. The cost is real and worth stating plainly: a SECOND LoadBalancer Service in this cluster
-# would sit in `<pending>` forever, with the reason visible only on the hypervisor. That is an
-# acceptable trade here because access publishes everything through Octelium, so the ingress is the
-# only LoadBalancer the cluster is expected to have. Widening `rangeEnd` is the fix if that changes,
-# and it is safe: the allocator looks up the requester in `status.allocatedHistory` and re-requests
-# the same address, so the ingress keeps .200 across the widening. That history is pool STATUS, so
-# deleting and recreating this object is what loses the stickiness, not editing it.
+# fact. A one-address pool does not cap the cluster at one LoadBalancer, because Harvester lets
+# Services SHARE an address: annotate the second one
+# `cloudprovider.harvesterhci.io/primary-service: octelium/octelium-ingress-dataplane` and the cloud
+# provider hands it this same .200 instead of asking for another, as long as the ports do not
+# overlap. The trust sibling leans on that for OpenBao and Authentik and documents the rules.
+#
+# What a one-address pool does mean is that an UNANNOTATED second LoadBalancer Service sits in
+# `<pending>` forever, with the reason visible only on the hypervisor, which is the same silent
+# failure as having no pool at all. Widening `rangeEnd` is the other way out, and it is safe: the
+# allocator looks up the requester in `status.allocatedHistory` and re-requests the same address,
+# so the ingress keeps .200 across the widening. That history is pool STATUS, so deleting and
+# recreating this object is what loses the stickiness, not editing it.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
 # THIS POOL IS NOT ON THE PATH FOR WIREGUARD, which is the other half of the inbound exposure. The

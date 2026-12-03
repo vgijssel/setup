@@ -1,6 +1,6 @@
-# The address pool Harvester hands out to the trust guest cluster's LoadBalancer Services.
-# 192.168.21.200 to .250, which apps/network/network.md reserves OUTSIDE the VLAN 21 DHCP scope
-# (.100 to .199) for exactly this.
+# The address Harvester hands out to the trust guest cluster's LoadBalancer Services.
+# A SINGLE address, 192.168.21.200, out of the .200 to .250 band apps/network/network.md reserves
+# OUTSIDE the VLAN 21 DHCP scope (.100 to .199) for exactly this.
 #
 # The sibling apps/access/src/cluster-network/ippool-access-lan.yaml carries the full reasoning and
 # is worth reading before changing anything here: why `harvester-cloud-provider` cannot allocate an
@@ -10,25 +10,49 @@
 # `spec.ipam` is not `dhcp`, and why there is no `priority`.
 #
 # WHAT THIS POOL IS FOR. ../cluster/cluster-trust.yaml turns off RKE2's bundled ingress controller,
-# so OpenBao and Authentik are published on LoadBalancer addresses out of this range rather than
-# through a shared ingress on the nodes' host ports. That makes the pool a prerequisite for this
-# cluster being reachable at all, including by the Octelium reverse tunnel that is the access
-# cluster's only route to OpenBao.
+# so OpenBao and Authentik are published on a LoadBalancer address rather than through a shared
+# ingress on the nodes' host ports. That makes the pool a prerequisite for this cluster being
+# reachable at all, including by the Octelium reverse tunnel that is the access cluster's only route
+# to OpenBao.
 #
-# ─── THIS RANGE IS WIDE WHERE THE ACCESS ONE IS A SINGLE ADDRESS. ───────────────────────────
-# The access pool holds exactly one address, because the one Service there is named in an inbound
-# destination NAT rule and a pool is the only place an address can be pinned declaratively. That
-# trick does not generalise, because a selector matches a guest CLUSTER and not a Service: two
-# Services in one cluster cannot be given two one-address pools, since Harvester would pick one pool
-# for both. So trust gets a range, and which of OpenBao and Authentik lands on .200 depends on which
-# Service the cloud provider reconciles first.
+# ─── ONE ADDRESS, SHARED BY EVERY SERVICE IN THIS CLUSTER. ──────────────────────────────────
+# `rangeStart` equals `rangeEnd`, so the allocator has exactly one choice and 192.168.21.200 is a
+# constant that apps/network/network.md and the Cloudflare records can name, rather than something
+# to read off the cluster after the fact. A pool is the ONLY place an address can be pinned
+# declaratively: nothing on the Kubernetes side can request one, for the reasons the access sibling
+# sets out.
 #
-# That matters because `openbao.lan.blueora.ng` is an unproxied Cloudflare A record pointing at a
-# private address, so the address has to be known before the record can be written. Read the
-# allocated addresses off the Services once, then write them into the Cloudflare records and into
-# apps/network/network.md. They are stable afterwards: the allocator looks a requester up in
-# `status.allocatedHistory` and re-requests the address it had, so recreating a Service reclaims it.
-# Deleting and recreating THIS object is what loses that history.
+# A pool selector matches a guest CLUSTER and not a Service, so this is NOT a per-Service pin and
+# two one-address pools would not work, because Harvester picks one matching pool and allocates
+# from only that one. What makes a single address enough is that Harvester lets SEVERAL Services
+# share one: annotate every Service after the first with
+#
+#     cloudprovider.harvesterhci.io/primary-service: <namespace>/<name-of-the-first>
+#
+# and the cloud provider writes the primary's address into the secondary's `kube-vip.io/
+# loadbalancerIPs` instead of creating a second Harvester `LoadBalancer` object. So OpenBao is the
+# primary and Authentik points at it. Three rules come with that, all enforced in code:
+#
+# - PORTS MUST NOT OVERLAP. `checkPortOverlap` compares the secondary against the primary and every
+#   other secondary and refuses the Service otherwise. OpenBao therefore keeps :8200, which is its
+#   native convention since VAULT_ADDR always carries a port, and Authentik takes :443.
+# - THE PRIMARY MUST BE UP FIRST. A secondary reconciled before the primary has an ingress IP fails
+#   with `primary service <ns>/<name> has no ingress IP`. It is transient and self-heals on retry,
+#   but on a cold start expect Authentik to report it for as long as OpenBao takes to get an
+#   address.
+# - THE PRIMARY MUST NOT ITSELF CARRY THE ANNOTATION. A chain is rejected, not followed.
+#
+# This is deliberately NOT an ingress controller in front of the two, which is the other way to
+# reach one address. An ingress terminating TLS for `openbao.lan.blueora.ng` would need a server
+# cert for that name, the cert comes from the self-signed CA, and that CA exists to avoid ACME
+# because ACME needs the Cloudflare token OUT of OpenBao. Proxy needs cert, cert needs OpenBao,
+# OpenBao needs proxy. TLS passthrough with SNI routing escapes the cycle and would be the
+# acceptable form if trust ever grows several HTTP services that all want :443, but it buys with a
+# whole component what the annotation gives for free, and it adds a link to the unseal path.
+#
+# Allocation is sticky, which is what makes the single address survive churn: the allocator looks a
+# requester up in `status.allocatedHistory` and re-requests the address it had. That history is pool
+# STATUS, so deleting and recreating THIS object loses it; editing it does not.
 # ────────────────────────────────────────────────────────────────────────────────────────────
 #
 # A LoadBalancer address here is reachable from the home VLANs through the Omada gateway and, unlike
@@ -39,11 +63,11 @@ kind: IPPool
 metadata:
   name: trust-lan
 spec:
-  description: LoadBalancer addresses for the trust guest cluster on VLAN 21
+  description: The shared LoadBalancer address for the trust guest cluster on VLAN 21
   ranges:
     - subnet: 192.168.21.0/24
       rangeStart: 192.168.21.200
-      rangeEnd: 192.168.21.250
+      rangeEnd: 192.168.21.200
       gateway: 192.168.21.1
   selector:
     scope:
