@@ -40,9 +40,62 @@
         ""
       ]
     },
+    "apiVersion": {
+      "type": "string",
+      "description": "Override the default apiVersion for custom controllers or testing new API versions. Applies to daemonset, deployment, and statefulset modes."
+    },
     "namespaceOverride": {
       "type": "string",
       "description": "Name of the namespace to deploy the resources into."
+    },
+    "rewriteDeprecatedComponentNames": {
+      "type": "boolean",
+      "description": "When true, deprecated component names (processors and resourcedetection detectors) are rewritten in the generated config."
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Settings for the collector's own internal telemetry.",
+      "properties": {
+        "resourceAttributes": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Resource attributes rendered into config.service.telemetry.resource.attributes.",
+          "properties": {
+            "default": {
+              "type": "object",
+              "description": "Resource attributes the chart attaches by default. Set enabled to false to drop one.",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                }
+              }
+            },
+            "extra": {
+              "type": "object",
+              "description": "Extra resource attributes. A name that matches one in default replaces it.",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            }
+          }
+        }
+      }
     },
     "presets": {
       "type": "object",
@@ -77,6 +130,10 @@
             "enabled": {
               "description": "Specifies whether the collector should collect host metrics.",
               "type": "boolean"
+            },
+            "hardenedMode": {
+              "description": "Reduces Linux host filesystem access for the hostMetrics preset and disables the filesystem scraper by default.",
+              "type": "boolean"
             }
           }
         },
@@ -99,11 +156,11 @@
               "type": "boolean"
             },
             "extractAllPodLabels": {
-              "description": "Specifies whether the k8sattributes processor should extract all pod labels.",
+              "description": "Specifies whether the k8s_attributes processor should extract all pod labels.",
               "type": "boolean"
             },
             "extractAllPodAnnotations": {
-              "description": "Specifies whether the k8sattributes processor should extract all pod annotations.",
+              "description": "Specifies whether the k8s_attributes processor should extract all pod annotations.",
               "type": "boolean"
             }
           }
@@ -113,8 +170,120 @@
           "additionalProperties": false,
           "properties": {
             "enabled": {
-              "description": "Specifies whether the collector should collect Kubernetes objects.",
+              "description": "Specifies whether the collector should collect Kubernetes events.",
               "type": "boolean"
+            },
+            "useK8sEventsReceiver": {
+              "description": "Specifies whether the preset should use the k8s_events receiver instead of the k8sobjects receiver.",
+              "type": "boolean"
+            }
+          }
+        },
+        "kubernetesObjects": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Specifies whether the collector should collect Kubernetes objects via the k8sobjects receiver.",
+              "type": "boolean"
+            },
+            "disableLeaderElection": {
+              "description": "Specifies whether the collector should use leader election extension to collect Kubernetes objects when in daemonset mode.",
+              "type": "boolean"
+            },
+            "watch": {
+              "description": "Specifies whether the collector should also collect Kubernetes objects in watch mode. When false (default), only pull mode is used.",
+              "type": "boolean"
+            },
+            "core": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether core resources (pods, nodes, namespaces, services, serviceaccounts, deployments, replicasets, daemonsets, statefulsets, jobs, cronjobs) should be collected.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "rbac": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether RBAC resources (roles, rolebindings, clusterroles, clusterrolebindings) should be collected.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "storage": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether storage resources (storageclasses, persistentvolumes, persistentvolumeclaims) should be collected.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "networking": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether networking resources (ingresses, networkpolicies) should be collected.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "autoscaling": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether autoscaling resources (horizontalpodautoscalers) should be collected.",
+                  "type": "boolean"
+                },
+                "vpa": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "description": "Specifies whether verticalpodautoscalers should be collected. Requires VPA CRD to be installed.",
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            },
+            "policy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether policy resources (poddisruptionbudgets) should be collected.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "apiExtensions": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether API extensions resources (customresourcedefinitions) should be collected.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "events": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether Kubernetes events should be collected in watch mode.",
+                  "type": "boolean"
+                }
+              }
             }
           }
         },
@@ -147,6 +316,86 @@
                 "description": "Specifies whether the collector should collect metrics.",
                 "type": "boolean"
               }
+            }
+          }
+        },
+        "resourceDetection": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Specifies whether the resourceDetection preset is enabled. When false, no resourcedetection/env processor is added regardless of individual detector settings.",
+              "type": "boolean"
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether the env resource detector should be enabled.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "k8s_api": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether the k8s_api resource detector should be enabled.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "k8snode": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Deprecated: use k8s_api instead. Specifies whether the k8snode resource detector should be enabled.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "eks": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether the EKS resource detector should be enabled.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "aks": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether the AKS resource detector should be enabled.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "gcp": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Specifies whether the GCP resource detector should be enabled.",
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "profiling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Specifies whether the collector should collect profiling data.",
+              "type": "boolean"
             }
           }
         }
@@ -406,6 +655,29 @@
             "enabled"
           ]
         }
+      }
+    },
+    "resizePolicy": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "resourceName": {
+            "type": "string"
+          },
+          "restartPolicy": {
+            "type": "string",
+            "enum": [
+              "NotRequired",
+              "RestartContainer"
+            ]
+          }
+        },
+        "required": [
+          "resourceName",
+          "restartPolicy"
+        ]
       }
     },
     "resources": {
@@ -730,7 +1002,9 @@
         "trafficDistribution": {
           "type": "string",
           "enum": [
-            "PreferClose"
+            "PreferClose",
+            "PreferSameZone",
+            "PreferSameNode"
           ]
         },
         "type": {
@@ -744,6 +1018,24 @@
         },
         "clusterIP": {
           "type": "string"
+        },
+        "ipFamilyPolicy": {
+          "type": "string",
+          "enum": [
+            "SingleStack",
+            "PreferDualStack",
+            "RequireDualStack"
+          ]
+        },
+        "ipFamilies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "IPv4",
+              "IPv6"
+            ]
+          }
         },
         "loadBalancerIP": {
           "type": "string"
@@ -936,6 +1228,78 @@
         "enabled"
       ]
     },
+    "httproute": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "apiVersion": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": "object"
+        },
+        "parentRefs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "hostnames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "matches": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "backendRefs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "integer"
+                    },
+                    "weight": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "port"
+                  ]
+                }
+              },
+              "filters": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
     "podMonitor": {
       "type": "object",
       "properties": {
@@ -984,6 +1348,37 @@
           "items": {},
           "examples": [
             []
+          ]
+        },
+        "scrapeProtocols": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "PrometheusProto",
+              "OpenMetricsText0.0.1",
+              "OpenMetricsText1.0.0",
+              "PrometheusText0.0.4",
+              "PrometheusText1.0.0"
+            ]
+          }
+        },
+        "scrapeNativeHistograms": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scrapeClassicHistograms": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "convertClassicHistogramsToNHCB": {
+          "type": [
+            "boolean",
+            "null"
           ]
         }
       },
@@ -1278,9 +1673,14 @@
     },
     "shareProcessNamespace": {
       "type": "boolean"
+    },
+    "terminationGracePeriodSeconds": {
+      "type": "integer",
+      "description": "Grace period in seconds for pod termination."
     }
   },
   "required": [
+    "apiVersion",
     "mode"
   ]
 }
