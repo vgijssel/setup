@@ -41,6 +41,16 @@ tasks:
   # inside the k3k virtual cluster, and `ssh -L` cannot reach it because the nodes
   # run `AllowTcpForwarding no`, so this fetches a kubeconfig over SSH and forwards
   # the synced Service. Runs in the foreground until Ctrl-C.
+  # Restore GitOps in a rebuilt Rancher virtual cluster: label fleet-local/local so
+  # this repo's bundles select onto it, then apply the GitRepos. Also restores the
+  # CAPI guest-cluster definitions, so it prompts before doing anything.
+  rancher_bootstrap:
+    command: scripts/rancher-bootstrap.sh
+    options:
+      runInCI: false
+      interactive: true
+      cache: false
+
   # Not `interactive` (moon rejects it alongside `persistent`, and the script reads
   # no stdin); `persistent` is what models a foreground process that runs until
   # it is stopped.
