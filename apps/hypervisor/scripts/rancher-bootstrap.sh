@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
 # Restore GitOps in the Rancher virtual cluster after it has been rebuilt: label the
-# Fleet local cluster, then apply the two GitRepos. Fleet takes it from there.
+# Fleet local cluster, restore its external exposure, then apply the GitRepos.
 #
-# Both halves are needed and neither is optional:
+# Three steps, none optional:
 #
 #   1. `cluster.blueora.ng/name=rancher` on fleet-local/local. Every bundle this
 #      repo targets at Rancher selects on that label and ends with a terminal
 #      doNotDeploy catch-all, so WITHOUT THE LABEL THE GITREPO DEPLOYS NOTHING. It
 #      is a hand-applied bootstrap step, not declared in git — a bundle cannot label
 #      the cluster it is selected onto. ../src/rancher-config/fleet.yaml documents it.
-#   2. The GitRepos themselves, which a rebuilt Rancher has none of.
+#   2. The rancher-exposure HelmChartConfig, applied BY HAND even though Fleet owns
+#      it, because it is the only way out of a circular dependency. DNS points
+#      rancher.lan.blueora.ng at 192.168.20.8; nothing listens there until this
+#      config makes helm-controller re-render Rancher with a LoadBalancer Service
+#      carrying the kube-vip annotation. Fleet agents must reach Rancher to
+#      register, so: agents need .8, .8 needs this bundle, the bundle needs agents.
+#      Applying it here breaks the loop, and once Fleet does sync the bundle it
+#      matches live exactly and is a no-op rather than a second change.
+#   3. The GitRepos themselves, which a rebuilt Rancher has none of.
+#
+# Step 2 REMOVES the default Ingress (`networkExposure: none`), so 192.168.20.9
+# stops serving the UI and .8 becomes the only way in. That is the declared intent,
+# and it matches what DNS already says, but it does move the address mid-run.
 #
 # It applies into the K3K VIRTUAL CLUSTER, not the host. Its API is a ClusterIP with
 # no route from a workstation, so kubectl runs on a node against the kubeconfig k3k
@@ -44,6 +56,9 @@ CLUSTER_LABEL="${HARVESTER_RANCHER_CLUSTER_LABEL:-cluster.blueora.ng/name=ranche
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GITREPO_DIR="${SCRIPT_DIR}/../src/rancher-gitrepos"
+# The same file Fleet ships as the hypervisor-rancher-exposure bundle, applied from
+# the working tree so the two can never describe different things.
+EXPOSURE_MANIFEST="${SCRIPT_DIR}/../src/rancher-exposure/helmchartconfig-rancher.yaml"
 
 DRY_RUN=false
 ASSUME_YES=false
@@ -53,7 +68,7 @@ while [[ $# -gt 0 ]]; do
   --dry-run) DRY_RUN=true ;;
   --yes | -y) ASSUME_YES=true ;;
   -h | --help)
-    sed -n '2,33p' "${BASH_SOURCE[0]}" | sed -e 's|^# ||' -e 's|^#||'
+    sed -n '2,45p' "${BASH_SOURCE[0]}" | sed -e 's|^# ||' -e 's|^#||'
     exit 0
     ;;
   *)
@@ -127,9 +142,11 @@ vkube get ns cattle-fleet-system >/dev/null 2>&1 ||
 # list free of any dependency on find's exit status being masked by a pipe.
 GITREPOS=("${GITREPO_DIR}"/gitrepo-*.yaml)
 [[ -f "${GITREPOS[0]}" ]] || die "no gitrepo-*.yaml found in ${GITREPO_DIR}"
+[[ -f "${EXPOSURE_MANIFEST}" ]] || die "exposure manifest not found: ${EXPOSURE_MANIFEST}"
 
 CURRENT_LABELS="$(vkube -n fleet-local get clusters.fleet.cattle.io local -o jsonpath='{.metadata.labels}' 2>/dev/null || echo '{}')"
 
+EXPOSURE_NAME="$(basename "${EXPOSURE_MANIFEST}")"
 GITREPO_NAMES=""
 for f in "${GITREPOS[@]}"; do
   GITREPO_NAMES+="$(basename "${f}") "
@@ -140,6 +157,7 @@ cat <<EOF
 This restores GitOps in the Rancher virtual cluster via ${NODE}:
 
   label        fleet-local/local  +=  ${CLUSTER_LABEL}
+  exposure     ${EXPOSURE_NAME} -> kube-system (restores .8, REMOVES the .9 Ingress)
   gitrepos     ${GITREPO_NAMES}
   dry run      ${DRY_RUN}
 
@@ -171,6 +189,15 @@ else
   vkube -n fleet-local label clusters.fleet.cattle.io local "${CLUSTER_LABEL}" --overwrite
 fi
 
+# Before the GitRepos, so Rancher is already reachable at .8 by the time the agents
+# start trying to register against it. See the header for the loop this breaks.
+log "Applying $(basename "${EXPOSURE_MANIFEST}") (restores 192.168.20.8)"
+if [[ "${DRY_RUN}" == "true" ]]; then
+  echo "    [dry-run] kubectl -n kube-system apply -f - < ${EXPOSURE_MANIFEST}"
+else
+  vkube -n kube-system apply -f - <"${EXPOSURE_MANIFEST}"
+fi
+
 for manifest in "${GITREPOS[@]}"; do
   log "Applying $(basename "${manifest}")"
   if [[ "${DRY_RUN}" == "true" ]]; then
@@ -180,9 +207,37 @@ for manifest in "${GITREPOS[@]}"; do
   fi
 done
 
+# Read from the live Addon rather than hardcoded here, so this can never print a
+# password that no longer applies. It is not a disclosure: the value is committed in
+# ../src/harvester-addons/addon-rancher-k3k.yaml in a public repository, which is
+# exactly why it has to be changed rather than kept.
+#
+# `first-login` is the tell for whether it still works. Empty means Rancher has
+# never been through first-time setup and the literal IS the live credential; false
+# means an administrator password has been set and the bootstrap value is inert.
+# shellcheck disable=SC2029
+BOOTSTRAP_PASSWORD="$(ssh -n "${SSH_OPTS[@]}" "${SSH_USER}@${NODE}" \
+  "sudo -n ${REMOTE_KUBECTL} --kubeconfig ${HOST_KUBECONFIG} -n ${K3K_NAMESPACE} get addons.harvesterhci.io rancher-k3k -o jsonpath='{.spec.valuesContent}'" 2>/dev/null |
+  sed -n 's/^[[:space:]]*bootstrapPassword:[[:space:]]*//p' | head -1 || true)"
+FIRST_LOGIN="$(vkube get settings.management.cattle.io first-login -o jsonpath='{.value}' 2>/dev/null || true)"
+
+if [[ -z "${FIRST_LOGIN}" ]]; then
+  LOGIN_STATE="first-login is UNSET, so this password is LIVE — change it now"
+else
+  LOGIN_STATE="first-login=${FIRST_LOGIN}, so this bootstrap value is inert"
+fi
+
 cat <<EOF
 
 ==> Done. Fleet polls every 1m; the first sync clones the repo and can take a few minutes.
+
+First login:
+  user      admin
+  password  ${BOOTSTRAP_PASSWORD:-<could not read it; see ../src/harvester-addons/addon-rancher-k3k.yaml>}
+  state     ${LOGIN_STATE}
+
+  Committed in a public repository, and on a rebuilt Rancher it is a real
+  credential rather than a placeholder. CHANGE IT AS THE FIRST THING YOU DO.
 
 Watch, in the virtual cluster:
   kubectl -n fleet-local get gitrepo setup-rancher
