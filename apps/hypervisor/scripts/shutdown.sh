@@ -12,9 +12,11 @@
 # the wrong cluster by having the wrong context selected.
 #
 # Order matters — it is the reverse of install order:
-#   0. pre-flight: reach a node, confirm it is Harvester, Longhorn quiet, SSH+ICMP
+#   0. pre-flight: reach a node, confirm it is Harvester, Longhorn quiet, SSH+ICMP,
+#      and no leftover UpgradeLog pinning its log-archive volume
 #   1. stop every VM guest-side (ACPI), gate on "no VirtualMachineInstances left"
-#   2. disable the addons holding PVs, so their volumes detach
+#   2. stop Fleet drift correction, then disable the addons holding PVs so their
+#      volumes detach
 #   3. HARD GATE: every longhorn volume must read "detached"
 #   4. identify the etcd leader
 #   5. shut down the two non-leaders over SSH, one at a time, fully down each
@@ -31,6 +33,16 @@
 # aborts the run instead — a forced stop risks exactly the guest filesystem
 # corruption this script exists to avoid.
 #
+# FLEET OWNS THE `enabled` FLAG OF EVERY ADDON THIS REPO DECLARES, and step 2 has
+# to win against it. GitRepo setup-harvester runs correctDrift.enabled with a 1m
+# pollingInterval, and the agent enforcing it — cattle-fleet-system/fleet-agent,
+# registered upstream as downstream cluster c-27cxq — runs here on Harvester. So
+# patching a declared addon to enabled=false races a watching drift reconciler and
+# usually loses, which would silently reinstall Rancher and re-attach the volume
+# the gate is waiting on. Step 2 scales that agent to zero first. Nothing restores
+# it during the shutdown (the cluster is going down); the restart runbook scales it
+# back. See ../src/harvester-addons/addon-rancher-k3k.yaml for what is declared.
+#
 # Usage:
 #   moon run hypervisor:shutdown                # prompts before mutating anything
 #   moon run hypervisor:shutdown -- --dry-run   # print the plan, change nothing
@@ -43,10 +55,20 @@
 #   HARVESTER_REMOTE_KUBECTL  kubectl path ON THE NODE, if auto-detection fails
 #   HARVESTER_ADDONS       space-separated addons to disable first
 #   HARVESTER_VM_TIMEOUT   seconds to wait for guests to power off (default 600)
+#   HARVESTER_KEEP_FLEET_AGENT  1 to leave the Fleet agent running (see above)
+#   HARVESTER_ALLOW_UPGRADELOG  1 to proceed past a leftover UpgradeLog
 #
-# Restart is the mirror image and is intentionally manual — see the "Restart"
-# section of apps/network/harvester.md (network first, etcd leader first, then
-# verify the Mellanox mesh before re-enabling addons).
+# Powering the nodes back ON is manual and the order is load-bearing: network
+# first, then the etcd leader alone for ~3 minutes, then the other two. See the
+# "Restart" section of apps/network/harvester.md.
+#
+# Everything after that is ./resume.sh (moon run hypervisor:resume), which is the
+# mirror image of this script: it verifies the control plane and the Mellanox mesh,
+# re-enables the addons disabled below, and only then restores the Fleet agent. Two
+# of the mutations below SURVIVE the reboot and resume.sh is what undoes them —
+# re-enabling rancher-k3k by hand is unavoidable, because the Fleet agent that
+# would otherwise correct it reads its BundleDeployments from the Rancher that
+# addon runs.
 
 # SC2310: kube() and node_is_up() are deliberately called in `||` and `while`
 # conditions — reading cluster state and probing liveness are both things we test
@@ -70,11 +92,53 @@ NODE_DOWN_TIMEOUT="${HARVESTER_NODE_DOWN_TIMEOUT:-300}"
 # Only used when ICMP is unavailable and "fully off" cannot be observed directly.
 POWEROFF_GRACE="${HARVESTER_POWEROFF_GRACE:-60}"
 # Addons that hold PersistentVolumes, so their volumes must detach before power
-# off. rancher-vcluster runs the Rancher that manages the downstream clusters and
-# keeps its own PV; monitoring/logging hold the Prometheus/Grafana/Loki PVCs.
-# Addons not listed (pcidevices-controller, harvester-seeder, ...) are stateless
-# and are left alone rather than churned.
-ADDONS="${HARVESTER_ADDONS:-rancher-monitoring rancher-logging rancher-vcluster}"
+# off. Measured against live, not copied from the upstream KB:
+#
+#   rancher-monitoring  the Prometheus, Alertmanager and Grafana PVCs.
+#
+# RANCHER-K3K MUST NEVER BE IN THIS LIST. It was, on 2026-12-08, and it destroyed
+# the Rancher virtual cluster. Disabling that addon does not stop a workload so its
+# volume detaches — Harvester's addon controller UNINSTALLS the Helm release, which
+# deletes the k3k Cluster, its StatefulSet and its PVC. The volume "detached"
+# because it had been DELETED: the datastore came back as a brand-new empty
+# pvc-4915d923 and the old pvc-ed0068a0 no longer exists anywhere, with no backup.
+# Rancher rebuilt itself empty — no GitRepos, no registered downstream clusters.
+# ../src/harvester-addons/addon-rancher-k3k.yaml says this in its own header:
+# "Setting it back to false makes Harvester's addon controller UNINSTALL the Helm
+# release, taking the k3k Cluster and the Rancher inside it with it."
+#
+# Its datastore volume therefore stays ATTACHED through the shutdown, and that is
+# correct rather than a gap: a graceful `shutdown -h now` has the kubelet terminate
+# the k3s server first, which flushes and closes the datastore the same way any
+# other clean stop does. The step 3 gate, which requires every volume detached, is
+# what no longer fits — see HARVESTER_ALLOW_ATTACHED below.
+#
+# rancher-logging is deliberately ABSENT. It holds no Longhorn volumes at all
+# (cattle-logging-system has no PVCs; its fluentd buffers are node-local), so
+# disabling it detaches nothing, and Harvester's validating webhook REFUSES to
+# disable it while an UpgradeLog exists — which aborted this script outright. The
+# only logging-shaped volume is the UpgradeLog's own log archive, and a leftover
+# UpgradeLog is a pre-flight failure instead; see step 0.
+#
+# Addons not listed (pcidevices-controller, harvester-seeder, k3k, ...) hold no
+# volumes and are left alone rather than churned.
+ADDONS="${HARVESTER_ADDONS:-rancher-monitoring}"
+# Volumes allowed to still be attached at the step 3 gate, matched as a substring
+# of the PVC name. Only the k3k datastore, for the reason above: nothing can detach
+# it without destroying it, so gating on it would either hang forever or invite the
+# mistake that was just made. Everything else must still reach "detached".
+ALLOW_ATTACHED="${HARVESTER_ALLOW_ATTACHED:-varlibrancherk3s}"
+# The Fleet agent is scaled to zero before step 2 so a declared addon's
+# enabled=false is not corrected straight back. See the header.
+KEEP_FLEET_AGENT="${HARVESTER_KEEP_FLEET_AGENT:-0}"
+FLEET_AGENT_NAMESPACE="${HARVESTER_FLEET_AGENT_NAMESPACE:-cattle-fleet-system}"
+FLEET_AGENT_DEPLOYMENT="${HARVESTER_FLEET_AGENT_DEPLOYMENT:-fleet-agent}"
+# Escape hatch for a cluster mid-upgrade on purpose. Off by default: the archive
+# volume stays attached and the step 3 gate would time out anyway.
+ALLOW_UPGRADELOG="${HARVESTER_ALLOW_UPGRADELOG:-0}"
+# Set once the agent is actually down, so the closing report only tells the
+# operator to scale something back up when this run really scaled it down.
+FLEET_AGENT_STOPPED=false
 
 DRY_RUN=false
 ASSUME_YES=false
@@ -86,7 +150,7 @@ while [[ $# -gt 0 ]]; do
   -h | --help)
     # Two expressions, not one `# \?`: BSD sed's BRE has no optional operator,
     # so `\?` would be matched literally and nothing would be stripped.
-    sed -n '2,49p' "${BASH_SOURCE[0]}" | sed -e 's|^# ||' -e 's|^#||'
+    sed -n '2,71p' "${BASH_SOURCE[0]}" | sed -e 's|^# ||' -e 's|^#||'
     exit 0
     ;;
   *)
@@ -283,12 +347,50 @@ LH_NODES_BAD="$(kube get nodes.longhorn.io -A -o json | jq -r '.items[]
 VOLUME_COUNT="$(jq '.items | length' <<<"${VOLUMES_JSON}")"
 log "Longhorn is quiet (${VOLUME_COUNT} volume(s), none rebuilding)"
 
+# A finished Harvester upgrade leaves an UpgradeLog behind, and it is the one
+# attached volume no addon toggle can reach: its log archive is held by the
+# upgradelog-downloader pod, which the harvester-system upgrade controller owns
+# rather than any addon's Helm release. Caught here, before anything is mutated,
+# because the symptom otherwise lands twice and in the wrong places — Harvester's
+# webhook refuses to disable rancher-logging while an UpgradeLog exists (step 2
+# aborts), and if that is worked around the archive volume still never detaches
+# (step 3 times out after the guests are already down).
+log "Pre-flight: checking for a leftover UpgradeLog"
+UPGRADELOGS="$(kube get upgradelogs.harvesterhci.io -A -o json 2>/dev/null |
+  jq -r '.items[] | "\(.metadata.namespace)/\(.metadata.name) upgrade=\(.spec.upgradeName // "?")"' || true)"
+if [[ -n "${UPGRADELOGS}" ]]; then
+  if [[ "${ALLOW_UPGRADELOG}" == "1" ]]; then
+    warn "UpgradeLog(s) present, continuing because HARVESTER_ALLOW_UPGRADELOG=1:
+${UPGRADELOGS}"
+  else
+    echo "${UPGRADELOGS}" >&2
+    die "a leftover UpgradeLog is pinning its log-archive volume.
+If the upgrade it names has finished (upgradeState=Succeeded), download the
+archive if you still want it, then delete the UpgradeLog to release the volume:
+
+  kubectl -n harvester-system get upgrades.harvesterhci.io
+  kubectl -n harvester-system delete upgradelogs.harvesterhci.io <name>
+
+If an upgrade is genuinely still running, let it finish — do not shut down
+mid-upgrade. HARVESTER_ALLOW_UPGRADELOG=1 overrides this check."
+  fi
+else
+  log "No UpgradeLogs present"
+fi
+
+if [[ "${KEEP_FLEET_AGENT}" == "1" ]]; then
+  FLEET_AGENT_PLAN="left running (HARVESTER_KEEP_FLEET_AGENT=1)"
+else
+  FLEET_AGENT_PLAN="scaled to 0 before the addons are disabled"
+fi
+
 cat <<EOF
 
 This will SHUT DOWN the entire Harvester cluster:
   driven through ${CONTROL_NODE} (root kubectl over SSH)
   nodes          $(printf '%s ' "${NODE_LINES[@]##* }")
   addons off     ${ADDONS}
+  fleet agent    ${FLEET_AGENT_PLAN}
   down probe     ${DOWN_PROBE}
   dry run        ${DRY_RUN}
 
@@ -360,12 +462,42 @@ corruption the graceful sequence exists to prevent."
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Disable the addons holding PVs
+# 2. Stop Fleet drift correction, then disable the addons holding PVs
 # ---------------------------------------------------------------------------
 # Note: step 2 of the upstream procedure — breaking the link to an external
-# standalone Rancher — does not apply here. Rancher runs as the rancher-vcluster
+# standalone Rancher — does not apply here. Rancher runs as the rancher-k3k
 # addon on this cluster, so it is handled below rather than by scaling the
 # cattle-system deployments (which the embedded Rancher would just scale back).
+
+# Scaling the agent down is what makes the patches below stick; see the header.
+# Done from here rather than by pausing the GitRepo because the GitRepo lives in
+# the k3k Rancher's API — the very thing rancher-k3k is about to take down — while
+# this Deployment is local and reachable with the node kubeconfig we already have.
+if [[ "${KEEP_FLEET_AGENT}" == "1" ]]; then
+  warn "leaving ${FLEET_AGENT_NAMESPACE}/${FLEET_AGENT_DEPLOYMENT} running; a Fleet-declared addon may be re-enabled under us"
+elif kube -n "${FLEET_AGENT_NAMESPACE}" get deployment "${FLEET_AGENT_DEPLOYMENT}" >/dev/null 2>&1; then
+  log "Step 2/6: scaling ${FLEET_AGENT_NAMESPACE}/${FLEET_AGENT_DEPLOYMENT} to 0 to stop drift correction"
+  run kube -n "${FLEET_AGENT_NAMESPACE}" scale deployment "${FLEET_AGENT_DEPLOYMENT}" --replicas=0
+  if [[ "${DRY_RUN}" != "true" ]]; then
+    # Wait for the pods to actually go, not just for the replica count to be
+    # written: a reconciler that is still running has not stopped reconciling.
+    deadline=$((SECONDS + ADDON_TIMEOUT))
+    while :; do
+      live="$(kube -n "${FLEET_AGENT_NAMESPACE}" get pods \
+        -l app="${FLEET_AGENT_DEPLOYMENT}" -o json 2>/dev/null |
+        jq -r '[.items[].metadata.name] | join(" ")' || true)"
+      [[ -z "${live// /}" ]] && break
+      if ((SECONDS >= deadline)); then
+        warn "${FLEET_AGENT_DEPLOYMENT} pod(s) still present after ${ADDON_TIMEOUT}s: ${live}"
+        break
+      fi
+      sleep 5
+    done
+  fi
+  FLEET_AGENT_STOPPED=true
+else
+  log "No ${FLEET_AGENT_NAMESPACE}/${FLEET_AGENT_DEPLOYMENT} deployment; nothing to scale down"
+fi
 
 log "Step 2/6: disabling addons that hold PersistentVolumes"
 ADDONS_JSON="$(kube get addons.harvesterhci.io -A -o json 2>/dev/null || echo '{"items":[]}')"
@@ -373,8 +505,8 @@ DISABLED_ANY=false
 
 for addon in ${ADDONS}; do
   # Look the addon up by name across namespaces rather than hardcoding one
-  # (rancher-monitoring lives in cattle-monitoring-system, rancher-vcluster in
-  # harvester-system, and that mapping has moved between releases).
+  # (rancher-monitoring lives in cattle-monitoring-system, rancher-k3k in
+  # rancher-k3k, and that mapping has moved between releases).
   entry="$(jq -r --arg n "${addon}" '.items[]
     | select(.metadata.name == $n)
     | "\(.metadata.namespace) \(.spec.enabled)"' <<<"${ADDONS_JSON}")"
@@ -422,11 +554,16 @@ fi
 log "Step 3/6: verifying every Longhorn volume is detached (anti-corruption gate)"
 if [[ "${DRY_RUN}" == "true" ]]; then
   echo "    [dry-run] would require every volumes.longhorn.io STATE to be 'detached'"
+  echo "    [dry-run] except PVCs matching '${ALLOW_ATTACHED}', which stay attached by design"
 else
   deadline=$((SECONDS + ADDON_TIMEOUT))
   while :; do
-    attached="$(kube get volumes.longhorn.io -A -o json | jq -r '.items[]
+    # ALLOW_ATTACHED is excluded by PVC name, not by volume name: the volume name
+    # is a generated pvc-<uuid> that changes every time it is recreated, so keying
+    # on it would silently stop matching. The PVC name is the stable identity.
+    attached="$(kube get volumes.longhorn.io -A -o json | jq -r --arg allow "${ALLOW_ATTACHED}" '.items[]
       | select(.status.state != "detached")
+      | select(($allow | length) == 0 or ((.status.kubernetesStatus.pvcName // "") | contains($allow) | not))
       | ([.status.kubernetesStatus.workloadsStatus[]?.podName] | join(",")) as $pods
       | "  \(.metadata.name) state=\(.status.state) node=\(.status.currentNodeID // "-") workload=\(if $pods == "" then "-" else $pods end)"')"
     [[ -z "${attached}" ]] && break
@@ -456,7 +593,12 @@ if [[ -z "${ETCD_POD}" ]]; then
 fi
 
 ETCD_TLS="/var/lib/rancher/rke2/server/tls/etcd"
-ETCD_STATUS="$(kube exec -n kube-system "${ETCD_POD}" -- env ETCDCTL_API=3 etcdctl \
+# No `env ETCDCTL_API=3` wrapper: the rke2 etcd image is distroless and ships no
+# `env` binary, so prefixing one fails the exec outright with "executable file not
+# found in $PATH" — which read as "cannot determine the leader" and silently
+# degraded this step to the fallback below, defeating leader-last. etcdctl 3.6
+# defaults to the v3 API anyway, so the variable bought nothing.
+ETCD_STATUS="$(kube exec -n kube-system "${ETCD_POD}" -- etcdctl \
   endpoint status --cluster -w json \
   --cacert "${ETCD_TLS}/server-ca.crt" \
   --cert "${ETCD_TLS}/server-client.crt" \
@@ -548,6 +690,18 @@ for line in "${NODE_LINES[@]}"; do
   shutdown_node "${name}" "${ip}"
 done
 
+FLEET_AGENT_NOTE=""
+if [[ "${FLEET_AGENT_STOPPED}" == "true" ]]; then
+  # Printed only when this run really scaled it down, so the restart notes never
+  # tell an operator to undo something that never happened.
+  FLEET_AGENT_NOTE="  fleet agent           scaled to 0 — resume.sh restores it, AFTER the addons:
+                          kubectl -n ${FLEET_AGENT_NAMESPACE} scale deployment ${FLEET_AGENT_DEPLOYMENT} --replicas=1
+                        Order matters: with Rancher still down the agent has no
+                        upstream to reach, and it is what re-asserts the declared
+                        addon state once Rancher answers.
+"
+fi
+
 cat <<EOF
 
 ==> Harvester cluster is fully down. It is now safe to cut rack power.
@@ -555,8 +709,16 @@ cat <<EOF
 Record for the restart (apps/network/harvester.md, "Restart"):
   etcd leader           ${LEADER_NAME:-unknown} (${LEADER_IP})  <- power this on FIRST, alone, ~3 min
   addons to re-enable   ${ADDONS}
+${FLEET_AGENT_NOTE}
+Power the nodes back on by hand, in this order — it is the part no script can
+recover from: network (Omada switch + gateway, LACP converged, DHCP/DNS) -> the
+etcd leader above, ALONE, ~3 min -> the other two nodes.
 
-Restart order: network (Omada switch + gateway, LACP converged, DHCP/DNS) ->
-etcd leader alone -> the other two nodes -> verify the control plane and the
-Mellanox storage fabric -> re-enable the addons -> start VMs in batches.
+Then run, once all three answer SSH:
+
+  moon run hypervisor:resume
+
+which verifies the control plane and the Mellanox fabric, re-enables the addons
+listed above, restores the Fleet agent, and then starts every stopped guest in
+batches. Pass -- --no-start-vms to leave the guests down. See ./resume.sh --help.
 EOF

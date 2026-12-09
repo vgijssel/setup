@@ -421,6 +421,15 @@ kubectl -n longhorn-system get nodes.longhorn.io
 - Keep a kubeconfig usable from outside the VIP (`/etc/rancher/rke2/rke2.yaml` on
   any node) and an SSH or IPMI session open on the last node — once two nodes are
   down, the VIP and the API are gone.
+- Check for a leftover `UpgradeLog`. A finished upgrade keeps its log archive on a
+  Longhorn volume, held by the `upgradelog-downloader` pod, and no addon toggle
+  reaches it. Download the archive if you want it, then delete the `UpgradeLog`:
+
+```bash
+kubectl get upgradelogs.harvesterhci.io -A
+kubectl -n harvester-system get upgrades.harvesterhci.io   # upgradeState must be Succeeded
+kubectl -n harvester-system delete upgradelogs.harvesterhci.io <name>
+```
 
 ### Shutdown
 
@@ -441,16 +450,31 @@ kubectl scale deployment -n cattle-system rancher --replicas=0
 kubectl scale deployment -n cattle-system cattle-cluster-agent --replicas=0
 ```
 
-**3. Disable addons holding PVs** — chiefly `rancher-monitoring`
-(Prometheus/Grafana PVCs), plus `rancher-logging` and anything else enabled. Wait
-for status `Disabled` on each:
+**3. Turn off the addons holding PVs.** On this cluster that is only
+`rancher-monitoring` (Prometheus, Alertmanager and Grafana PVCs).
+
+> **Never turn off `rancher-k3k` to detach its volume.** Doing so does not stop a
+> workload, it makes the addon controller **uninstall the Helm release**, deleting
+> the k3k Cluster, its StatefulSet and its PVC. On 2026-12-08 this destroyed the
+> Rancher virtual cluster: the datastore returned as an empty new volume, the old
+> one was gone with no backup, and Rancher came back with no GitRepos and no
+> registered downstream clusters. Its datastore stays **attached** through a
+> shutdown, which is safe because a graceful `shutdown -h now` has the kubelet
+> stop the k3s server first.
+
+**Not** `rancher-logging` either. It holds no Longhorn volumes here, and Harvester's
+validating webhook refuses to turn it off while an `UpgradeLog` exists.
 
 ```bash
 kubectl edit addons.harvesterhci.io -n cattle-monitoring-system rancher-monitoring   # enabled: false
 ```
 
-**4. Verify every volume is detached.** This is the anti-corruption gate — do not
-proceed past a volume that is still attached:
+Wait for status `Disabled`. Because no addon this repo declares is being changed,
+the Fleet agent needs no attention here. Leave it running.
+
+**4. Verify every volume is detached**, except the k3k datastore
+(`varlibrancherk3s-...`) which stays attached by design, per step 3. This is the
+anti-corruption gate — do not proceed past any other volume that is still attached:
 
 ```bash
 kubectl get volumes.longhorn.io -A      # every STATE must be "detached"
@@ -490,8 +514,13 @@ only member up.
 
 ```bash
 kubectl get nodes                             # all three Ready — can take ~15 min
-kubectl get svc -n kube-system ingress-expose # EXTERNAL-IP must be 192.168.20.9
 kubectl get pods -A | grep -Ev 'Running|Completed'
+
+# the VIP: find it by ADDRESS, not by name. On v1.9.x it is kube-system/rke2-traefik,
+# not the ingress-expose this runbook used to name.
+kubectl get svc -A -o json | jq -r '.items[]
+  | select(.spec.type=="LoadBalancer")
+  | "\(.metadata.namespace)/\(.metadata.name) \([.status.loadBalancer.ingress[]?.ip]|join(","))"'
 ```
 
 **Stop and fix any failing `longhorn-system` pod before continuing** — every
@@ -506,8 +535,15 @@ every node, `instance-manager` pods holding `172.16.100.x` on `lhnet1`,
 now. If any cable was disturbed during the maintenance, re-run the `iperf3` sweep
 across all three pairs; a single successful live migration only proves one pair.
 
-**5. Re-enable the addons** disabled in shutdown step 3 (`enabled: true`, wait for
-`DeploySuccessful`), and restore Rancher if step 2 applied:
+**5. Re-enable the addons** turned off in shutdown step 3 (`enabled: true`, wait
+for `DeploySuccessful`). `moon run hypervisor:resume` does this and the
+preceding verification:
+
+```bash
+kubectl edit addons.harvesterhci.io -n cattle-monitoring-system rancher-monitoring   # enabled: true
+```
+
+Restore Rancher as well if shutdown step 2 applied (it does not on this cluster):
 
 ```bash
 kubectl edit deployment -n cattle-system rancher   # restore the recorded scale-available value
