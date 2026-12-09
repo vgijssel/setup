@@ -36,3 +36,17 @@ tasks:
       runInCI: false
       interactive: true
       cache: false
+
+  # Port-forward the Rancher UI to https://127.0.0.1:8443/dashboard/. Rancher runs
+  # inside the k3k virtual cluster, and `ssh -L` cannot reach it because the nodes
+  # run `AllowTcpForwarding no`, so this fetches a kubeconfig over SSH and forwards
+  # the synced Service. Runs in the foreground until Ctrl-C.
+  # Not `interactive` (moon rejects it alongside `persistent`, and the script reads
+  # no stdin); `persistent` is what models a foreground process that runs until
+  # it is stopped.
+  rancher_forward:
+    command: scripts/rancher-forward.sh
+    options:
+      runInCI: false
+      cache: false
+      persistent: true
