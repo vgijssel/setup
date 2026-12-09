@@ -2,7 +2,15 @@
 # Restore GitOps in the Rancher virtual cluster after it has been rebuilt: label the
 # Fleet local cluster, restore its external exposure, then apply the GitRepos.
 #
-# Three steps, none optional:
+# DO FIRST-LOGIN IN THE UI BEFORE RUNNING THIS. Log in, set a real admin password,
+# and set server-url. The ordering is load-bearing against the ADDON REINSTALL, not
+# against this script: a Rancher that comes up with server-url empty deploys a Fleet
+# agent with no registration credentials and then considers it deployed, which wedges
+# every bundle behind an agent that can never register. Step 4 below repairs that
+# after the fact, but not needing the repair is better. Nothing here depends on the
+# password; this is about what Rancher had already done before you arrived.
+#
+# Four steps, none optional:
 #
 #   1. `cluster.blueora.ng/name=rancher` on fleet-local/local. Every bundle this
 #      repo targets at Rancher selects on that label and ends with a terminal
@@ -18,6 +26,9 @@
 #      Applying it here breaks the loop, and once Fleet does sync the bundle it
 #      matches live exactly and is a no-op rather than a second change.
 #   3. The GitRepos themselves, which a rebuilt Rancher has none of.
+#   4. A forced Fleet agent redeploy, when the agent has no registration secret.
+#      See the block above step 4 in the body; it is the one step that actually
+#      unblocks the bundles, and nothing else retriggers it.
 #
 # Step 2 REMOVES the default Ingress (`networkExposure: none`), so 192.168.20.9
 # stops serving the UI and .8 becomes the only way in. That is the declared intent,
@@ -26,6 +37,25 @@
 # It applies into the K3K VIRTUAL CLUSTER, not the host. Its API is a ClusterIP with
 # no route from a workstation, so kubectl runs on a node against the kubeconfig k3k
 # publishes as a Secret, and the manifests are piped in over stdin.
+#
+# HARVESTER MUST BE IMPORTED SEPARATELY, and this script does not do it. Importing a
+# cluster is a Rancher UI action that issues a registration manifest; there is no
+# sensible way to drive it from here. Until it is done, setup-harvester is inert: it
+# targets `clusterName: harvester`, which a rebuilt Rancher has never heard of, so
+# every harvester bundle reports 0/0 and nothing reaches the hypervisor.
+#
+# Two things have to be true afterwards, and the second is the same trap as step 1:
+#
+#   a. a Fleet Cluster exists in fleet-default whose NAME matches the GitRepo's
+#      `clusterName` target. Rancher names that object after the provisioning
+#      cluster, which for an imported cluster is the generated `c-xxxxx` id rather
+#      than the display name — so a cluster shown as "harvester" in the UI can still
+#      not match a target spelled `harvester`.
+#   b. it carries `cluster.blueora.ng/name=harvester`, because every harvester bundle
+#      selects on that label behind a terminal doNotDeploy catch-all.
+#
+# The step below reports both and applies the label when it can, so re-running this
+# script after the import finishes the job rather than needing a different command.
 #
 # THIS ALSO RESTORES THE GUEST CLUSTERS, and that is the consequential part. The
 # GitRepo has `paths: [apps]`, so it delivers apps/trust/src/cluster and
@@ -43,6 +73,8 @@
 #   HARVESTER_NODES        seed node addresses to find a live one through
 #   HARVESTER_SSH_USER     SSH user on the nodes (default: rancher)
 #   HARVESTER_K3K_NAMESPACE  namespace holding the k3k cluster (default rancher-k3k)
+#   HARVESTER_FLEET_NAMESPACE   where the downstream Cluster lands (default fleet-default)
+#   HARVESTER_DOWNSTREAM_LABEL  label applied to it (default cluster.blueora.ng/name=harvester)
 
 # shellcheck disable=SC2310
 set -euo pipefail
@@ -53,6 +85,9 @@ HOST_KUBECONFIG="${HARVESTER_KUBECONFIG:-/etc/rancher/rke2/rke2.yaml}"
 K3K_NAMESPACE="${HARVESTER_K3K_NAMESPACE:-rancher-k3k}"
 K3K_KUBECONFIG_SECRET="${HARVESTER_K3K_KUBECONFIG_SECRET:-k3k-rancher-k3k-cluster-kubeconfig}"
 CLUSTER_LABEL="${HARVESTER_RANCHER_CLUSTER_LABEL:-cluster.blueora.ng/name=rancher}"
+# The downstream half. Same label mechanism as the local cluster, different value.
+HARVESTER_FLEET_NAMESPACE="${HARVESTER_FLEET_NAMESPACE:-fleet-default}"
+HARVESTER_CLUSTER_LABEL="${HARVESTER_DOWNSTREAM_LABEL:-cluster.blueora.ng/name=harvester}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GITREPO_DIR="${SCRIPT_DIR}/../src/rancher-gitrepos"
@@ -68,7 +103,7 @@ while [[ $# -gt 0 ]]; do
   --dry-run) DRY_RUN=true ;;
   --yes | -y) ASSUME_YES=true ;;
   -h | --help)
-    sed -n '2,45p' "${BASH_SOURCE[0]}" | sed -e 's|^# ||' -e 's|^#||'
+    sed -n '2,77p' "${BASH_SOURCE[0]}" | sed -e 's|^# ||' -e 's|^#||'
     exit 0
     ;;
   *)
@@ -80,6 +115,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 log() { echo "==> $*"; }
+warn() { echo "WARNING: $*" >&2; }
 die() {
   echo "ERROR: $*" >&2
   exit 1
@@ -206,6 +242,93 @@ for manifest in "${GITREPOS[@]}"; do
     vkube apply -f - <"${manifest}"
   fi
 done
+
+# --------------------------------------------------------------------------
+# The Fleet local agent
+# --------------------------------------------------------------------------
+# A Rancher rebuilt before first-login deploys its local Fleet agent with NO
+# registration credentials, because it had no server-url to bake into them. Fleet
+# then records the agent as deployed and never revisits it, so setting server-url
+# afterwards changes nothing and the agent loops on "Cannot find fleet-agent secret".
+# MEASURED 2026-12-09: restarting fleet-controller AND restarting Rancher both did
+# nothing, because neither has anything to reconcile — the Deployment already exists.
+# Every bundle sits at WaitApplied behind it, including fleet-agent-local, which is
+# the bundle that deploys the agent: a loop nothing breaks on its own.
+#
+# `spec.redeployAgentGeneration` is Fleet's knob for exactly this. Bumping it forces
+# the agent to be redeployed with fresh credentials, and it is the single step that
+# unblocks everything. Guarded on the agent secret being absent so a re-run on a
+# healthy cluster is a no-op rather than a pointless agent restart.
+
+log "Checking the Fleet local agent"
+AGENT_NS="$(vkube -n fleet-local get clusters.fleet.cattle.io local -o jsonpath='{.spec.agentNamespace}' 2>/dev/null || true)"
+AGENT_NS="${AGENT_NS:-cattle-fleet-local-system}"
+AGENT_SECRET="$(vkube -n "${AGENT_NS}" get secret fleet-agent --ignore-not-found -o name 2>/dev/null || true)"
+
+if [[ -n "${AGENT_SECRET// /}" ]]; then
+  log "Agent is registered (${AGENT_NS}/fleet-agent exists)"
+elif [[ "${DRY_RUN}" == "true" ]]; then
+  echo "    [dry-run] would bump spec.redeployAgentGeneration on fleet-local/local"
+else
+  CUR_GEN="$(vkube -n fleet-local get clusters.fleet.cattle.io local -o jsonpath='{.spec.redeployAgentGeneration}' 2>/dev/null || true)"
+  NEXT_GEN=$(((${CUR_GEN:-0}) + 1))
+  log "No ${AGENT_NS}/fleet-agent secret — forcing agent redeploy (redeployAgentGeneration=${NEXT_GEN})"
+  vkube -n fleet-local patch clusters.fleet.cattle.io local --type merge \
+    -p "{\"spec\":{\"redeployAgentGeneration\":${NEXT_GEN}}}"
+  log "Agent redeploy requested; the secret and the first bundles appear within ~1m"
+fi
+
+# --------------------------------------------------------------------------
+# The Harvester downstream cluster
+# --------------------------------------------------------------------------
+# Reported rather than assumed, and the label applied when there is something to
+# apply it to, so re-running after the import completes the job. See the header.
+
+log "Checking the Harvester downstream cluster in ${HARVESTER_FLEET_NAMESPACE}"
+# Parsed from the manifest, not restated, so the two cannot disagree about which
+# cluster name the GitRepo actually targets.
+HARV_TARGET="$(sed -n 's/^[[:space:]]*-[[:space:]]*clusterName:[[:space:]]*//p' \
+  "${GITREPO_DIR}/gitrepo-setup-harvester.yaml" | head -1)"
+# `-o name` rather than a jsonpath range: vkube expands its arguments into a string
+# the remote shell re-parses, so a jsonpath containing spaces and quotes — such as
+# {range}{" "}{end} — arrives mangled and silently returns nothing. That made this
+# check report "not imported" for a cluster that was plainly there.
+HARV_FOUND="$(vkube -n "${HARVESTER_FLEET_NAMESPACE}" get clusters.fleet.cattle.io \
+  -o name 2>/dev/null | sed 's|^.*/||' | tr '\n' ' ' || true)"
+
+if [[ -z "${HARV_FOUND// /}" ]]; then
+  cat >&2 <<EOF
+WARNING: no Fleet cluster in ${HARVESTER_FLEET_NAMESPACE} — Harvester is not imported yet.
+
+  setup-harvester targets clusterName '${HARV_TARGET}' and will stay 0/0 until a
+  cluster appears here. Import Harvester from the Rancher UI (Cluster Management ->
+  Import Existing), then RE-RUN this script to apply the downstream label.
+
+  Note the object can take a few minutes to appear after the import: Rancher creates
+  it only once the cluster agent connects back.
+EOF
+else
+  log "Fleet cluster(s) present: ${HARV_FOUND}"
+  for c in ${HARV_FOUND}; do
+    log "Labelling ${HARVESTER_FLEET_NAMESPACE}/${c} with ${HARVESTER_CLUSTER_LABEL}"
+    if [[ "${DRY_RUN}" == "true" ]]; then
+      echo "    [dry-run] kubectl -n ${HARVESTER_FLEET_NAMESPACE} label clusters.fleet.cattle.io ${c} ${HARVESTER_CLUSTER_LABEL} --overwrite"
+    else
+      vkube -n "${HARVESTER_FLEET_NAMESPACE}" label clusters.fleet.cattle.io "${c}" "${HARVESTER_CLUSTER_LABEL}" --overwrite
+    fi
+    # The name trap. A cluster displayed as "harvester" in the UI is named after the
+    # provisioning cluster, which for an import is a generated c-xxxxx id, and a
+    # GitRepo target spelled otherwise then matches nothing however correct the
+    # label is. Say so with both names rather than leaving it to a 0/0 later.
+    if [[ "${c}" != "${HARV_TARGET}" ]]; then
+      warn "cluster is named '${c}' but setup-harvester targets clusterName '${HARV_TARGET}'.
+The label above is necessary but NOT sufficient — that target cannot match. Either
+rename the cluster to '${HARV_TARGET}' in Rancher, or change the target in
+${GITREPO_DIR}/gitrepo-setup-harvester.yaml to a clusterSelector on
+${HARVESTER_CLUSTER_LABEL} and let the label do the matching."
+    fi
+  done
+fi
 
 # Read from the live Addon rather than hardcoded here, so this can never print a
 # password that no longer applies. It is not a disclosure: the value is committed in
