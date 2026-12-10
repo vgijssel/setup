@@ -44,18 +44,17 @@
 # targets `clusterName: harvester`, which a rebuilt Rancher has never heard of, so
 # every harvester bundle reports 0/0 and nothing reaches the hypervisor.
 #
-# Two things have to be true afterwards, and the second is the same trap as step 1:
-#
-#   a. a Fleet Cluster exists in fleet-default whose NAME matches the GitRepo's
-#      `clusterName` target. Rancher names that object after the provisioning
-#      cluster, which for an imported cluster is the generated `c-xxxxx` id rather
-#      than the display name — so a cluster shown as "harvester" in the UI can still
-#      not match a target spelled `harvester`.
-#   b. it carries `cluster.blueora.ng/name=harvester`, because every harvester bundle
-#      selects on that label behind a terminal doNotDeploy catch-all.
-#
-# The step below reports both and applies the label when it can, so re-running this
+# One thing has to be true afterwards, and it is the same trap as step 1: the Fleet
+# Cluster must carry `cluster.blueora.ng/name=harvester`, because every harvester
+# bundle selects on that label behind a terminal doNotDeploy catch-all. The step
+# below applies it as soon as there is an object to apply it to, so re-running this
 # script after the import finishes the job rather than needing a different command.
+#
+# The object's NAME does not have to match the GitRepo's `clusterName`. An imported
+# cluster's object is named `c-xxxxx` while the target says `harvester`, which looks
+# like it cannot match; measured 2026-12-10, it does — setup-harvester reached 10/10
+# with the object named c-j5qbj, because Fleet resolves `clusterName` against the
+# display name.
 #
 # THIS ALSO RESTORES THE GUEST CLUSTERS, and that is the consequential part. The
 # GitRepo has `paths: [apps]`, so it delivers apps/trust/src/cluster and
@@ -316,17 +315,14 @@ else
     else
       vkube -n "${HARVESTER_FLEET_NAMESPACE}" label clusters.fleet.cattle.io "${c}" "${HARVESTER_CLUSTER_LABEL}" --overwrite
     fi
-    # The name trap. A cluster displayed as "harvester" in the UI is named after the
-    # provisioning cluster, which for an import is a generated c-xxxxx id, and a
-    # GitRepo target spelled otherwise then matches nothing however correct the
-    # label is. Say so with both names rather than leaving it to a 0/0 later.
-    if [[ "${c}" != "${HARV_TARGET}" ]]; then
-      warn "cluster is named '${c}' but setup-harvester targets clusterName '${HARV_TARGET}'.
-The label above is necessary but NOT sufficient — that target cannot match. Either
-rename the cluster to '${HARV_TARGET}' in Rancher, or change the target in
-${GITREPO_DIR}/gitrepo-setup-harvester.yaml to a clusterSelector on
-${HARVESTER_CLUSTER_LABEL} and let the label do the matching."
-    fi
+    # No warning when the object name differs from the GitRepo's `clusterName`, and
+    # that is a correction rather than an omission. An earlier version warned here
+    # on the reasoning that an imported cluster's object is named `c-xxxxx` while
+    # the target says `harvester`, so the target could not match. DISPROVED
+    # 2026-12-10: with the object named c-j5qbj and this label applied,
+    # setup-harvester went 10/10 Ready. Fleet resolves `clusterName` against the
+    # cluster's display name, not its object name, so the mismatch is cosmetic and
+    # warning about it only sends the next reader after a non-problem.
   done
 fi
 
