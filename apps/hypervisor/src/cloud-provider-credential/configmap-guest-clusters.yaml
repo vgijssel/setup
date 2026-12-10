@@ -34,3 +34,14 @@ data:
   clusters: |
     trust:trust:trust
     access:access:access
+  # The address a GUEST NODE dials to reach Harvester's API, written into each guest's
+  # cloud-provider-config. Declared here rather than taken from the cloud credential, because the
+  # credential may be a dashboard-created one that proxies through Rancher, which is an
+  # administrator path no guest can use. kube-vip scopes the Rancher VIP to Rancher's own Service,
+  # so a guest pointed there times out, its cloud controller manager never clears the
+  # uninitialized taint, and the cluster hangs waiting for its agent to connect.
+  # See ./cronjob-cloud-provider-credential.yaml.
+  #
+  # This is the management VIP that apps/network/harvester.md pins, and it must stay in step with
+  # it. Not a secret: it is the same address every node on VLAN 20 already uses.
+  apiServer: https://192.168.20.9:6443

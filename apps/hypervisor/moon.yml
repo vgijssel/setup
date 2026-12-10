@@ -16,9 +16,32 @@ tasks:
   # Graceful full-cluster power-down: stop guests, detach volumes, then halt the
   # nodes over SSH with the etcd leader last. Prompts before mutating anything;
   # pass `-- --dry-run` to print the plan or `-- --yes` to run unattended.
-  # Restart is deliberately manual. See apps/network/harvester.md.
+  # Powering the nodes back ON is manual; `resume` takes over from there.
+  # See apps/network/harvester.md.
   shutdown:
     command: scripts/shutdown.sh
+    options:
+      runInCI: false
+      interactive: true
+      cache: false
+
+  # The mirror image of `shutdown`, run once all three nodes answer SSH again:
+  # verify the control plane and the storage fabric, re-enable the addons, restore
+  # the Fleet agent, then start every stopped guest in batches. Pass
+  # `-- --no-start-vms` to leave the guests down.
+  # Cannot power nodes on: that ordering is manual and is in the script header.
+  resume:
+    command: scripts/resume.sh
+    options:
+      runInCI: false
+      interactive: true
+      cache: false
+
+  # Restore GitOps in a rebuilt Rancher virtual cluster: label fleet-local/local so
+  # this repo's bundles select onto it, then apply the GitRepos. Also restores the
+  # CAPI guest-cluster definitions, so it prompts before doing anything.
+  rancher_bootstrap:
+    command: scripts/rancher-bootstrap.sh
     options:
       runInCI: false
       interactive: true
