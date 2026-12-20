@@ -9,6 +9,19 @@ packages:
   zuidwijk.slimmelezer: github://zuidwijk/dsmr/slimmelezer.yaml@3ec7082cf95c1fdd4be9914ff3f34513b7343bfe
   base: !include .base.yaml
 
+# The static IP is REQUIRED for discoverability. The SlimmeLezer is on IoT-Local (VLAN 50)
+# and HAOS is on VLAN 30, and mDNS does not cross VLANs, so neither Home Assistant nor the
+# Device Builder can resolve `slimmelezer.local`. With a fixed address, the Device Builder
+# uploads and streams logs to it (manual_ip sets use_address), and Home Assistant adds the
+# device by IP. The address is allocated in apps/network/network.md ("VLAN 50 static
+# allocations"); `.2` and `.3` are the Shelly dimmers, so keep the two in step.
+wifi:
+  manual_ip:
+    static_ip: 192.168.50.4
+    gateway: 192.168.50.1
+    subnet: 255.255.255.0
+    dns1: 192.168.50.1
+
 # The upstream package serves a web UI on port 80, and captive_portal auto-loads the
 # web_server OTA platform. Without this, that UI's plaintext /update endpoint accepts a
 # firmware image on the normal network, bypassing the encrypted OTA in .base.yaml.
