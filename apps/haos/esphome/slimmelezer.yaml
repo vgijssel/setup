@@ -3,8 +3,8 @@ substitutions:
   entity_id: slimmelezer
 
 packages:
-  # Pinned to the last commit that changed slimmelezer.yaml ("Add factory reset functionality
-  # and GPIO reset button", 2026-03-23). To upgrade, take the newest SHA from
+  # Pinned to the last commit that changed slimmelezer.yaml: 3ec7082, made on 2026-03-23,
+  # which added the GPIO5 factory reset button. To upgrade, take the newest SHA from
   # https://github.com/zuidwijk/dsmr/commits/main/slimmelezer.yaml and reflash.
   zuidwijk.slimmelezer: github://zuidwijk/dsmr/slimmelezer.yaml@3ec7082cf95c1fdd4be9914ff3f34513b7343bfe
   base: !include .base.yaml

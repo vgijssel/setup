@@ -15,7 +15,7 @@ api:
   encryption:
     key: !secret api_encryption_key
 
-# OTA uploads are encrypted with the API key above (an empty `encryption:` reuses it).
+# OTA uploads are encrypted with the preceding API key (an empty `encryption:` reuses it).
 # This replaces the old `password:`, which ESPHome flags as wasting flash and RAM.
 # Firmware that still has a password must be reflashed over USB (or migrated with
 # `allow_plaintext_upload`) before it accepts an encrypted OTA upload.
