@@ -3,5 +3,26 @@ substitutions:
   entity_id: slimmelezer
 
 packages:
-  zuidwijk.slimmelezer: github://zuidwijk/dsmr/slimmelezer.yaml@main
+  # Pinned to the last commit that changed slimmelezer.yaml ("Add factory reset functionality
+  # and GPIO reset button", 2026-03-23). To upgrade, take the newest SHA from
+  # https://github.com/zuidwijk/dsmr/commits/main/slimmelezer.yaml and reflash.
+  zuidwijk.slimmelezer: github://zuidwijk/dsmr/slimmelezer.yaml@3ec7082cf95c1fdd4be9914ff3f34513b7343bfe
   base: !include .base.yaml
+
+# The upstream package serves a web UI on port 80, and captive_portal auto-loads the
+# web_server OTA platform. Without this, that UI's plaintext /update endpoint accepts a
+# firmware image on the normal network, bypassing the encrypted OTA in .base.yaml.
+# `ota: false` keeps the UI and leaves /update reachable only on the fallback hotspot.
+web_server:
+  ota: false
+
+# ESPHome 2026.12 removed Dsmr::set_decryption_key() (esphome/esphome#23132). The pinned
+# upstream file still calls it from on_boot and from the set_dsmr_key API service, so it
+# no longer compiles; the upstream fix, zuidwijk/dsmr#39, was closed unmerged. Both only
+# set a meter decryption key (Luxembourg); Dutch meters are unencrypted. If one is ever
+# needed, set `dsmr: decryption_key: !secret decryption_key` instead.
+esphome:
+  on_boot: !remove
+
+api:
+  services: !remove
