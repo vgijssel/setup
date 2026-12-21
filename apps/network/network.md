@@ -181,6 +181,7 @@ bridged; never run two DHCP servers on one L2):
   | `192.168.50.4` | `slimmelezer` (P1 meter reader, `apps/haos/esphome/slimmelezer.yaml`) |
   | `192.168.50.5` | `dining-table-shelly` (**not managed from this repo**, see below) |
   | `192.168.50.6` | `growatt` (solar inverter dongle, `apps/haos/esphome/growatt.yaml`) |
+  | `192.168.50.7` | `toilet-screen` (ESP32-P4 touchscreen panel, `apps/haos/esphome/toilet_screen.yaml`) |
 
   **This table has drifted from reality once already, so read it as a record and not as an
   authority.** `dining-table-shelly` held `.5` while the table still advertised `.5` as the
@@ -190,7 +191,9 @@ bridged; never run two DHCP servers on one L2):
   such devices may exist. **Confirm an address is dead before assigning it** — a ping from
   HAOS is enough, since VLAN 50 is client-isolated and does not answer from Trusted.
 
-  Next free static is `.7`. Like every other reservation here these buy a stable name in Home
+  Next free static is `.8`. The `.7` reservation **has not been confirmed dead** by a ping
+  from HAOS, which the preceding warning asks for; do that before the toilet screen is first
+  flashed with these settings. Like every other reservation here these buy a stable name in Home
   Assistant and nothing else; the devices are still subject to the full IoT-Local policy (no
   egress, client isolation on, inbound only from Automation).
 - DNS advertised via DHCP: the Omada gateway (`.1`), which forwards upstream.
