@@ -1,0 +1,481 @@
+substitutions:
+  device_name: toilet-screen
+  entity_id: toilet_screen
+
+packages:
+  base: !include .base.yaml
+
+esphome:
+  name: ${device_name}
+
+# The ESP32-P4 has no radio of its own and no Arduino support, so this is an ESP-IDF build
+# with the Wi-Fi coming off an onboard ESP32-C6 over SDIO (see `esp32_hosted` below).
+esp32:
+  board: esp32-p4-evboard
+  flash_size: 32MB
+  cpu_frequency: 360MHz
+  # UNIT SPECIFIC. `esptool chip-id` reported rev v1.3 on this board, and ESPHome otherwise
+  # assumes production rev3 silicon, warning rather than failing. A replacement board with
+  # rev3.x silicon must have this removed. The same split applies to Waveshare's factory
+  # images: `..._FactoryOnly_20261209.bin` covers rev 1.00-1.99, `..._20261208.bin` rev 3.x.
+  engineering_sample: true
+  framework:
+    type: esp-idf
+    advanced:
+      enable_idf_experimental_features: true
+    # Deliberately empty. Community configs for this board set CONFIG_SPIRAM_FETCH_INSTRUCTIONS
+    # and CONFIG_SPIRAM_RODATA; measured here they changed the animation frame rate by nothing,
+    # and they only exist to free internal RAM this config is not short of.
+    sdkconfig_options: {}
+
+# Holds the 720x720x16bpp framebuffer, LVGL's draw buffer and the audio decode buffer.
+psram:
+  speed: 200MHz
+
+logger:
+  # The onboard CH343 USB-UART bridge is wired to UART0, so this is what `esphome logs`
+  # reads over the USB-C port.
+  hardware_uart: UART0
+
+# --- Network -------------------------------------------------------------------------
+# Wi-Fi is provided by an onboard ESP32-C6 reached over 4-bit SDIO. ESPHome pins the host
+# side of esp-hosted (v3.0.10 as of 2026.12) and the co-processor must run the matching
+# image or the link comes up and then drops packets. Waveshare's own tooling ships
+# `c6/esp_hosted-3.0.10.bin`, and the stock co-processor firmware on this unit matched, so
+# no reflash was needed. `esphome.io/components/esp32_hosted` documents an `update:`
+# platform that can push a matching image from the host should that ever stop being true.
+esp32_hosted:
+  active_high: true
+  variant: ESP32C6
+  reset_pin: GPIO54
+  cmd_pin: GPIO19
+  clk_pin: GPIO18
+  d0_pin: GPIO14
+  d1_pin: GPIO15
+  d2_pin: GPIO16
+  d3_pin: GPIO17
+
+# Static for the same reason as slimmelezer.yaml: this sits on IoT-Local (VLAN 50) while
+# HAOS is on VLAN 30, and mDNS does not cross VLANs, so neither Home Assistant nor the
+# Device Builder can resolve `toilet-screen.local`. The address is recorded in
+# apps/network/network.md under "VLAN 50 static allocations."
+wifi:
+  manual_ip:
+    static_ip: 192.168.50.7
+    gateway: 192.168.50.1
+    subnet: 255.255.255.0
+    dns1: 192.168.50.1
+
+# --- Display -------------------------------------------------------------------------
+# Powers the MIPI-DSI PHY; the mipi_dsi component requires it.
+esp_ldo:
+  - channel: 3
+    voltage: 2.5V
+
+output:
+  - platform: ledc
+    id: backlight_output
+    pin: GPIO26
+    frequency: 100Hz
+    # The backlight transistor is driven the opposite way round on this board. GPIO33 is
+    # NOT a backlight enable here whatever the product wiki says. Waveshare's own
+    # docs/board.md records it as "Not connected (0R NC; do not configure GPIO33.)"
+    inverted: true
+    min_power: 0.0
+    max_power: 0.8
+
+light:
+  - platform: monochromatic
+    id: backlight
+    output: backlight_output
+    restore_mode: ALWAYS_ON
+    internal: true
+
+# Shared by the GT911 touchscreen controller (0x5D), the ES8311 playback codec (0x18),
+# and the
+# ES7210 microphone ADC (0x40). Also exposed on header P3 pins 3 and 5.
+i2c:
+  id: bus_a
+  sda: GPIO7
+  scl: GPIO8
+  scan: true
+  frequency: 400kHz
+
+# WAVESHARE-P4-86-PANEL is the ST7703 profile, VERIFIED on this unit by rendering the test
+# card. Waveshare ships this product with two different panel controllers; a board from the
+# JD9365 batch shows a lit but blank screen here and wants
+# WAVESHARE-ESP32-P4-WIFI6-TOUCH-LCD-4C instead. Both are 720x720.
+display:
+  - platform: mipi_dsi
+    id: main_display
+    model: WAVESHARE-P4-86-PANEL
+    reset_pin:
+      number: GPIO27
+      inverted: false
+    update_interval: never
+    auto_clear_enabled: false
+
+touchscreen:
+  - platform: gt911
+    id: main_touch
+    i2c_id: bus_a
+    display: main_display
+
+# --- Audio ---------------------------------------------------------------------------
+# Playback only. The ES7210 and the two onboard microphones are left unconfigured: sharing
+# a single I2S bus between capture and playback is a known upstream problem on the P4, and
+# nothing here needs a microphone.
+i2s_audio:
+  - id: i2s_out
+    i2s_mclk_pin: GPIO13
+    i2s_bclk_pin: GPIO12
+    i2s_lrclk_pin: GPIO10
+
+audio_dac:
+  - platform: es8311
+    id: es8311_dac
+    i2c_id: bus_a
+    address: 0x18
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    use_mclk: true
+    use_microphone: false
+
+speaker:
+  - platform: i2s_audio
+    id: toilet_speaker
+    i2s_audio_id: i2s_out
+    dac_type: external
+    i2s_dout_pin: GPIO9
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    channel: mono
+    audio_dac: es8311_dac
+    # The ES8311 and NS4150B pair pops whenever the I2S channel is set up, which ESPHome
+    # documents by name. Holding the channel open reduces that to the first playback after
+    # boot. Permitted because this bus carries only the speaker; costs ~5 kB of internal RAM.
+    keep_alive: true
+
+switch:
+  # The NS4150B amplifier, held ON for the whole session. Switching its shutdown pin around
+  # playback was tried and reverted: enabling or disabling a class-D amp ramps its output
+  # common mode, and that transient is an audible pop on every occupancy change. Muting
+  # upstream cannot suppress it, because the amp makes the noise itself. Playback is gated at
+  # the codec instead, see the sauna_loop script. The cost is a faint idle hiss, which a
+  # loaded speaker largely absorbs.
+  - platform: gpio
+    id: speaker_amp
+    name: Speaker amplifier
+    pin: GPIO53
+    restore_mode: ALWAYS_ON
+
+  # The occupancy interface. Everything else only reflects this, so a real sensor can take
+  # over by driving this switch and nothing downstream needs to change.
+  - platform: template
+    id: occupancy_switch
+    name: Occupied
+    lambda: return id(occupied);
+    turn_on_action:
+      - lambda: id(occupied) = true;
+      - script.execute: refresh_status
+    turn_off_action:
+      - lambda: id(occupied) = false;
+      - script.execute: refresh_status
+
+# A five-minute excerpt of "Calm Pill 11 - The Healing Lake" by Alaeddin Hallak, released
+# CC0 on the Internet Archive (archive.org/details/CalmPills), so it carries no attribution
+# or redistribution obligation when built into firmware. Reduced to 16 kHz mono 16-bit to
+# match the speaker exactly, so nothing resamples at playback time, and gently faded at both
+# ends because a real recording cannot be made seamlessly periodic the way a synthesised one
+# can. Regenerate or re-excerpt with toilet_screen/make_music.sh.
+media_player:
+  - platform: speaker
+    id: toilet_media
+    name: Toilet speaker
+    announcement_pipeline:
+      speaker: toilet_speaker
+    volume_initial: 0.7
+    files:
+      - id: sauna_music
+        file: toilet_screen/sauna-music.flac
+
+# --- Falling leaves --------------------------------------------------------------------
+# 128 sprites: four leaf shapes, two sizes, sixteen baked rotation steps, generated by
+# toilet_screen/make_leaves.py. The rotation is baked rather than applied at runtime because
+# LVGL's PPA draw unit refuses any image task that is rotated, scaled, or carries alpha, so
+# runtime transforms land in the software resampler. Regenerate with:
+#   uv run --with 'pillow==11.1.0' python toilet_screen/make_leaves.py
+image: !include toilet_screen/leaves_images.yaml
+
+# --- Behaviour ---------------------------------------------------------------------------
+globals:
+  - id: occupied
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+script:
+  # Plays the ambience for as long as the room is occupied. `mode: restart` so a quick
+  # vacant/occupied cycle cannot leave two loops running.
+  - id: sauna_loop
+    mode: restart
+    then:
+      # Unmuting the codec is silent; enabling the amplifier is not. See the switch declaration.
+      - audio_dac.mute_off: es8311_dac
+      - while:
+          condition:
+            lambda: return id(occupied);
+          then:
+            - media_player.speaker.play_on_device_media_file:
+                media_file: sauna_music
+                announcement: true
+            # Exactly the clip length, so playback is continuous. Five minutes outlasts most
+            # visits, which is also why a hard seam at the loop point did not seem worth the
+            # fidelity cost of forcing a real recording to be periodic.
+            - delay: 300s
+
+  - id: refresh_status
+    then:
+      - if:
+          condition:
+            lambda: return id(occupied);
+          then:
+            - lvgl.label.update:
+                id: status_label
+                text: OCCUPIED
+                text_color: 0xFFC46B
+            - lvgl.obj.update:
+                id: status_dot
+                bg_color: 0xFFC46B
+            # Warm the page so the leaves read as autumn rather than as debris.
+            - lvgl.obj.update:
+                id: main_page
+                bg_color: 0x1A1208
+            - script.execute: sauna_loop
+          else:
+            # Mute BEFORE stopping: the codec silences itself cleanly, whereas cutting the
+            # stream first leaves the tail of the buffer to end abruptly.
+            - audio_dac.mute_on: es8311_dac
+            - script.stop: sauna_loop
+            - media_player.stop:
+                id: toilet_media
+            - lvgl.label.update:
+                id: status_label
+                text: VACANT
+                text_color: 0x7CE2A8
+            - lvgl.obj.update:
+                id: status_dot
+                bg_color: 0x27523C
+            - lvgl.obj.update:
+                id: main_page
+                bg_color: 0x0E1A14
+
+interval:
+  # Leaf animation. Positions and frames go straight through the LVGL 9.6 C API rather than
+  # lvgl.image.update actions, because two dozen widgets per frame through the action
+  # machinery costs far more than the arithmetic. This interval is a frame CAP, not the frame
+  # rate: measured ~50 fps with these 24 leaves. Lowering the cap raises the measured rate by
+  # more than it should, because at a higher rate each leaf moves fewer pixels per frame, so its
+  # dirty rectangle shrinks and every frame gets cheaper. Opaque widgets layered over the leaves
+  # cost frames for the same reason, so keep the UI on top of them sparse.
+  - interval: 8ms
+    then:
+      - lambda: |-
+          static const int N = 24;
+          static lv_obj_t *objs[N] = {
+              id(leaf_0),  id(leaf_1),  id(leaf_2),  id(leaf_3),
+              id(leaf_4),  id(leaf_5),  id(leaf_6),  id(leaf_7),
+              id(leaf_8),  id(leaf_9),  id(leaf_10), id(leaf_11),
+              id(leaf_12), id(leaf_13), id(leaf_14), id(leaf_15),
+              id(leaf_16), id(leaf_17), id(leaf_18), id(leaf_19),
+              id(leaf_20), id(leaf_21), id(leaf_22), id(leaf_23),
+          };
+          // GENERATED by make_leaves.py: 8 kinds x 16
+          static const int KINDS = 8;
+          static const int ANGLES = 16;
+          static image::Image *const FRAMES_ALPHA[KINDS][ANGLES] = {
+              {id(leaf_amber_34_00), id(leaf_amber_34_01), id(leaf_amber_34_02), id(leaf_amber_34_03), id(leaf_amber_34_04), id(leaf_amber_34_05), id(leaf_amber_34_06), id(leaf_amber_34_07), id(leaf_amber_34_08), id(leaf_amber_34_09), id(leaf_amber_34_10), id(leaf_amber_34_11), id(leaf_amber_34_12), id(leaf_amber_34_13), id(leaf_amber_34_14), id(leaf_amber_34_15)},
+              {id(leaf_amber_50_00), id(leaf_amber_50_01), id(leaf_amber_50_02), id(leaf_amber_50_03), id(leaf_amber_50_04), id(leaf_amber_50_05), id(leaf_amber_50_06), id(leaf_amber_50_07), id(leaf_amber_50_08), id(leaf_amber_50_09), id(leaf_amber_50_10), id(leaf_amber_50_11), id(leaf_amber_50_12), id(leaf_amber_50_13), id(leaf_amber_50_14), id(leaf_amber_50_15)},
+              {id(leaf_rust_34_00), id(leaf_rust_34_01), id(leaf_rust_34_02), id(leaf_rust_34_03), id(leaf_rust_34_04), id(leaf_rust_34_05), id(leaf_rust_34_06), id(leaf_rust_34_07), id(leaf_rust_34_08), id(leaf_rust_34_09), id(leaf_rust_34_10), id(leaf_rust_34_11), id(leaf_rust_34_12), id(leaf_rust_34_13), id(leaf_rust_34_14), id(leaf_rust_34_15)},
+              {id(leaf_rust_50_00), id(leaf_rust_50_01), id(leaf_rust_50_02), id(leaf_rust_50_03), id(leaf_rust_50_04), id(leaf_rust_50_05), id(leaf_rust_50_06), id(leaf_rust_50_07), id(leaf_rust_50_08), id(leaf_rust_50_09), id(leaf_rust_50_10), id(leaf_rust_50_11), id(leaf_rust_50_12), id(leaf_rust_50_13), id(leaf_rust_50_14), id(leaf_rust_50_15)},
+              {id(leaf_ochre_34_00), id(leaf_ochre_34_01), id(leaf_ochre_34_02), id(leaf_ochre_34_03), id(leaf_ochre_34_04), id(leaf_ochre_34_05), id(leaf_ochre_34_06), id(leaf_ochre_34_07), id(leaf_ochre_34_08), id(leaf_ochre_34_09), id(leaf_ochre_34_10), id(leaf_ochre_34_11), id(leaf_ochre_34_12), id(leaf_ochre_34_13), id(leaf_ochre_34_14), id(leaf_ochre_34_15)},
+              {id(leaf_ochre_50_00), id(leaf_ochre_50_01), id(leaf_ochre_50_02), id(leaf_ochre_50_03), id(leaf_ochre_50_04), id(leaf_ochre_50_05), id(leaf_ochre_50_06), id(leaf_ochre_50_07), id(leaf_ochre_50_08), id(leaf_ochre_50_09), id(leaf_ochre_50_10), id(leaf_ochre_50_11), id(leaf_ochre_50_12), id(leaf_ochre_50_13), id(leaf_ochre_50_14), id(leaf_ochre_50_15)},
+              {id(leaf_umber_34_00), id(leaf_umber_34_01), id(leaf_umber_34_02), id(leaf_umber_34_03), id(leaf_umber_34_04), id(leaf_umber_34_05), id(leaf_umber_34_06), id(leaf_umber_34_07), id(leaf_umber_34_08), id(leaf_umber_34_09), id(leaf_umber_34_10), id(leaf_umber_34_11), id(leaf_umber_34_12), id(leaf_umber_34_13), id(leaf_umber_34_14), id(leaf_umber_34_15)},
+              {id(leaf_umber_50_00), id(leaf_umber_50_01), id(leaf_umber_50_02), id(leaf_umber_50_03), id(leaf_umber_50_04), id(leaf_umber_50_05), id(leaf_umber_50_06), id(leaf_umber_50_07), id(leaf_umber_50_08), id(leaf_umber_50_09), id(leaf_umber_50_10), id(leaf_umber_50_11), id(leaf_umber_50_12), id(leaf_umber_50_13), id(leaf_umber_50_14), id(leaf_umber_50_15)},
+          };
+          struct Leaf {
+            float x, y, fall, sway, phase, phase_rate, spin, spin_rate;
+            int kind;
+          };
+          static Leaf leaves[N];
+          static bool showing = false;
+          static uint32_t last_us = 0, frames = 0, accum_us = 0;
+
+          auto frand = [](float lo, float hi) {
+            return lo + (hi - lo) * (float) (random_uint32() % 10000) / 10000.0f;
+          };
+
+          // `spread` seeds leaves all over the screen, for the moment occupancy starts;
+          // otherwise a leaf respawns just above the top edge.
+          auto respawn = [&](int i, bool spread) {
+            leaves[i].x = frand(-30.0f, 690.0f);
+            leaves[i].y = spread ? frand(-240.0f, 700.0f) : frand(-240.0f, -60.0f);
+            leaves[i].fall = frand(55.0f, 140.0f);        // px/s
+            leaves[i].sway = frand(10.0f, 48.0f);         // px either side
+            leaves[i].phase = frand(0.0f, 6.283f);
+            leaves[i].phase_rate = frand(0.6f, 2.0f);     // rad/s
+            leaves[i].spin = frand(0.0f, 3600.0f);        // 0.1 degree units
+            leaves[i].spin_rate = frand(-900.0f, 900.0f); // 0.1 degree/s
+            leaves[i].kind = random_uint32() % KINDS;     // shape and size in one
+          };
+
+          if (!id(occupied)) {
+            if (showing) {
+              for (int i = 0; i < N; i++)
+                lv_obj_add_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+              showing = false;
+            }
+            last_us = 0;
+            return;
+          }
+
+          if (!showing) {
+            for (int i = 0; i < N; i++) {
+              // FLOATING keeps a leaf out of the parent's scrollable area. Without it a leaf
+              // drifting past an edge grows the page and LVGL shows scrollbars.
+              lv_obj_add_flag(objs[i], LV_OBJ_FLAG_FLOATING);
+              respawn(i, true);
+              lv_obj_remove_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+            }
+            showing = true;
+          }
+
+          // Integrate against real elapsed time, so a dropped frame does not slow the fall;
+          // clamped so a long stall cannot teleport every leaf down the screen.
+          uint32_t now_us = micros();
+          float dt = 0.008f;
+          if (last_us != 0) {
+            uint32_t delta = now_us - last_us;
+            dt = delta / 1000000.0f;
+            if (dt > 0.1f)
+              dt = 0.1f;
+            accum_us += delta;
+            if (++frames >= 120) {
+              // Compiled out at the logger's INFO level. Raise the level to VERBOSE to get
+              // the frame rate back when tuning the leaf count, which is the dominant cost.
+              ESP_LOGV("leaves", "%.1f fps (%.1f ms/frame over %u frames, %d leaves)",
+                       1000000.0f * frames / accum_us, accum_us / 1000.0f / frames,
+                       frames, N);
+              frames = 0;
+              accum_us = 0;
+            }
+          }
+          last_us = now_us;
+
+          for (int i = 0; i < N; i++) {
+            Leaf &leaf = leaves[i];
+            leaf.y += leaf.fall * dt;
+            leaf.phase += leaf.phase_rate * dt;
+            leaf.spin += leaf.spin_rate * dt;
+            if (leaf.y > 740.0f)
+              respawn(i, false);
+            lv_obj_set_pos(objs[i],
+                           (int32_t) (leaf.x + leaf.sway * sinf(leaf.phase)),
+                           (int32_t) leaf.y);
+            int32_t angle = ((int32_t) leaf.spin) % 3600;
+            if (angle < 0)
+              angle += 3600;
+            lv_image_set_src(objs[i],
+                             FRAMES_ALPHA[leaf.kind][(angle * ANGLES) / 3600]);
+          }
+
+lvgl:
+  displays:
+    - main_display
+  touchscreens:
+    - main_touch
+  bg_color: 0x0E1A14
+  # The default (0) renders straight into the MIPI-DSI framebuffer, which lives in PSRAM, so
+  # every alpha blend becomes a read-modify-write across the PSRAM bus; measured at roughly
+  # 100 CPU cycles per pixel. A partial buffer renders into cached internal RAM and copies
+  # out in bulk, which was worth 30-50% here. 25% of 720x720x2 is ~260 kB; half of the screen
+  # would not fit in internal RAM at all.
+  buffer_size: 25%
+  pages:
+    - id: main_page
+      # Nothing here scrolls. Without this a leaf crossing an edge makes the page scrollable
+      # and LVGL draws the bars.
+      scrollbar_mode: "off"
+      scrollable: false
+      widgets:
+        # Declared first so they sit at the bottom of the z-order and tumble behind the
+        # status text and the button. antialias is off: there is no runtime transform left
+        # for it to smooth, and it costs a bilinear filter per pixel.
+        - image: &leaf
+            src: leaf_amber_34_00
+            x: -80
+            y: -80
+            hidden: true
+            antialias: false
+            id: leaf_0
+        - image: { <<: *leaf, src: leaf_rust_34_00, id: leaf_1 }
+        - image: { <<: *leaf, src: leaf_ochre_34_00, id: leaf_2 }
+        - image: { <<: *leaf, src: leaf_umber_34_00, id: leaf_3 }
+        - image: { <<: *leaf, src: leaf_amber_34_00, id: leaf_4 }
+        - image: { <<: *leaf, src: leaf_rust_34_00, id: leaf_5 }
+        - image: { <<: *leaf, src: leaf_ochre_34_00, id: leaf_6 }
+        - image: { <<: *leaf, src: leaf_umber_34_00, id: leaf_7 }
+        - image: { <<: *leaf, src: leaf_amber_34_00, id: leaf_8 }
+        - image: { <<: *leaf, src: leaf_rust_34_00, id: leaf_9 }
+        - image: { <<: *leaf, src: leaf_ochre_34_00, id: leaf_10 }
+        - image: { <<: *leaf, src: leaf_umber_34_00, id: leaf_11 }
+        - image: { <<: *leaf, src: leaf_amber_34_00, id: leaf_12 }
+        - image: { <<: *leaf, src: leaf_rust_34_00, id: leaf_13 }
+        - image: { <<: *leaf, src: leaf_ochre_34_00, id: leaf_14 }
+        - image: { <<: *leaf, src: leaf_umber_34_00, id: leaf_15 }
+        - image: { <<: *leaf, src: leaf_amber_34_00, id: leaf_16 }
+        - image: { <<: *leaf, src: leaf_rust_34_00, id: leaf_17 }
+        - image: { <<: *leaf, src: leaf_ochre_34_00, id: leaf_18 }
+        - image: { <<: *leaf, src: leaf_umber_34_00, id: leaf_19 }
+        - image: { <<: *leaf, src: leaf_amber_34_00, id: leaf_20 }
+        - image: { <<: *leaf, src: leaf_rust_34_00, id: leaf_21 }
+        - image: { <<: *leaf, src: leaf_ochre_34_00, id: leaf_22 }
+        - image: { <<: *leaf, src: leaf_umber_34_00, id: leaf_23 }
+
+        - obj:
+            id: status_dot
+            align: TOP_MID
+            y: 90
+            width: 180
+            height: 180
+            radius: 90
+            bg_color: 0x27523C
+            border_width: 0
+
+        - label:
+            id: status_label
+            align: CENTER
+            y: -40
+            text: VACANT
+            text_font: montserrat_48
+            text_color: 0x7CE2A8
+
+        # Until a real occupancy sensor is wired to header P3, this button and the `Occupied`
+        # switch in Home Assistant are the only ways to set the state.
+        - button:
+            id: occupancy_button
+            align: CENTER
+            y: 120
+            width: 440
+            height: 110
+            radius: 20
+            bg_color: 0x1C3A2A
+            widgets:
+              - label:
+                  align: CENTER
+                  text: TOGGLE OCCUPANCY
+                  text_font: montserrat_24
+                  text_color: 0xFFFFFF
+            on_click:
+              - lambda: id(occupied) = !id(occupied);
+              - script.execute: refresh_status
