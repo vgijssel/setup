@@ -1,0 +1,162 @@
+"""Draw the falling-leaf sprites, pre-rotated.
+
+LVGL's PPA draw unit refuses any image task that is rotated, scaled, or carries alpha, so
+runtime rotation costs ~15 ms of a ~54 ms frame in the software resampler. Baking the
+rotation into static frames turns each leaf into a plain alpha blit: the angle becomes a
+`lv_image_set_src` call instead of a resample.
+
+Emits, for every shape x size x angle:
+  leaf-<shape>-<size>-<NN>.png   the sprite
+  leaves_images.yaml             the ESPHome `image:` list
+  leaf_frames.txt                the frame table to paste into the animation lambda
+
+Supersampled 4x and reduced; the geometry is rotated as coordinates, not as pixels, so no
+frame is a resample of another.
+"""
+
+import math
+
+from PIL import Image, ImageDraw
+
+SS = 4  # supersample factor
+ANGLES = 16  # rotation steps; 22.5 degrees apart
+
+# fill, vein, how fat the blade is
+SHAPES = {
+    "amber": ((214, 122, 43), (154, 78, 22), 0.62),
+    "rust": ((188, 72, 54), (132, 44, 32), 0.55),
+    "ochre": ((198, 170, 62), (142, 116, 34), 0.68),
+    "umber": ((150, 97, 52), (104, 64, 32), 0.50),
+}
+
+# Two sizes stand in for the depth that runtime scaling used to provide.
+SIZES = (34, 50)
+
+# The occupied page background. An opaque sprite painted on exactly this colour is
+# invisible at its edges against the page, and unlike an alpha sprite it satisfies LVGL's
+# PPA draw unit, which refuses any image carrying alpha. The visible cost is that one leaf
+# passing over another paints this colour across it.
+PAGE_BG = (0x1A, 0x12, 0x08)
+
+# Measured: opaque sprites take the PPA path and gain only ~8%, because the redrawn area
+# dominates, not the blend. Not worth the background square where two leaves overlap.
+EMIT_OPAQUE = False
+
+# Image paths in the generated list are resolved relative to the main config file, which
+# sits one level up from this directory.
+ASSET_PREFIX = "toilet_screen/"
+
+
+def blade(width_scale):
+    """Outline of a pointed leaf: width tapers to zero at both tips."""
+    pts = []
+    for side in (1, -1):
+        steps = 48
+        for i in range(steps + 1):
+            u = -1.0 + 2.0 * (i / steps)
+            if side < 0:
+                u = -u
+            # (1-u^2)^0.6 gives a full belly with sharp tips.
+            w = width_scale * (max(0.0, 1.0 - u * u) ** 0.6)
+            pts.append((u, side * w))
+    return pts
+
+
+def render(fill, vein, fat, size, angle_deg):
+    canvas = size * SS
+    img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    cx = cy = canvas / 2
+    # 0.44 keeps the leaf inside the inscribed circle, so no rotation clips a tip.
+    length = canvas * 0.44
+    tilt = math.radians(-32 + angle_deg)
+
+    def place(u, v):
+        """Leaf-local (along, across) -> canvas pixels."""
+        x = u * length
+        y = v * length
+        return (
+            cx + x * math.cos(tilt) - y * math.sin(tilt),
+            cy + x * math.sin(tilt) + y * math.cos(tilt),
+        )
+
+    d.polygon([place(u, v) for u, v in blade(fat)], fill=fill)
+    d.line([place(-1.0, 0), place(1.0, 0)], fill=vein, width=max(2, SS))
+
+    for u in (-0.55, -0.2, 0.15, 0.5):
+        half = fat * (max(0.0, 1.0 - u * u) ** 0.6) * 0.82
+        for side in (1, -1):
+            d.line(
+                [place(u, 0), place(u + 0.26, side * half)],
+                fill=vein,
+                width=max(1, SS // 2),
+            )
+
+    d.line([place(-1.0, 0), place(-1.22, 0)], fill=vein, width=max(2, SS))
+    return img.resize((size, size), Image.LANCZOS)
+
+
+images = []
+table = []
+table_opaque = []
+for shape, (fill, vein, fat) in SHAPES.items():
+    for size in SIZES:
+        row, row_opaque = [], []
+        for step in range(ANGLES):
+            sprite = render(fill, vein, fat, size, step * 360.0 / ANGLES)
+
+            ident = f"leaf_{shape}_{size}_{step:02d}"
+            name = f"leaf-{shape}-{size}-{step:02d}.png"
+            sprite.save(name)
+            images.append(
+                f"  - id: {ident}\n"
+                f"    file: {ASSET_PREFIX}{name}\n"
+                f"    type: RGB565\n"
+                f"    transparency: alpha_channel\n"
+            )
+            row.append(ident)
+
+            if not EMIT_OPAQUE:
+                continue
+
+            ident_o = f"leafo_{shape}_{size}_{step:02d}"
+            name_o = f"leafo-{shape}-{size}-{step:02d}.png"
+            flat = Image.new("RGB", sprite.size, PAGE_BG)
+            flat.paste(sprite, (0, 0), sprite)
+            flat.save(name_o)
+            images.append(
+                f"  - id: {ident_o}\n"
+                f"    file: {ASSET_PREFIX}{name_o}\n"
+                f"    type: RGB565\n"
+                f"    transparency: opaque\n"
+            )
+            row_opaque.append(ident_o)
+
+        table.append(row)
+        table_opaque.append(row_opaque)
+
+with open("leaves_images.yaml", "w") as f:
+    f.write(
+        "# GENERATED by make_leaves.py -- do not edit. One entry per shape/size/angle.\n"
+    )
+    f.writelines(images)
+
+with open("leaf_frames.txt", "w") as f:
+    f.write(
+        f"          // GENERATED by make_leaves.py: {len(table)} kinds x {ANGLES}\n"
+    )
+    f.write(f"          static const int KINDS = {len(table)};\n")
+    f.write(f"          static const int ANGLES = {ANGLES};\n")
+    sets = [("FRAMES_ALPHA", table)]
+    if EMIT_OPAQUE:
+        sets.append(("FRAMES_OPAQUE", table_opaque))
+    for name, rows in sets:
+        f.write(f"          static image::Image *const {name}[KINDS][ANGLES] = {{\n")
+        for row in rows:
+            f.write("              {")
+            f.write(", ".join(f"id({i})" for i in row))
+            f.write("},\n")
+        f.write("          };\n")
+
+print(f"{len(images)} sprites, {len(table)} kinds x {ANGLES} angles")

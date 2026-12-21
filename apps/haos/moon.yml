@@ -8,19 +8,28 @@ tags:
   - scope.home-automation
   - platform.home-assistant
 tasks:
-  # Compile check for the SlimmeLezer and Growatt firmware, with the same ESPHome version as
-  # the HAOS Device Builder add-on (pinned in pyproject.toml). It proves the configs build;
-  # the firmware that is actually flashed is built by the add-on, with the real secrets.
+  # Compile check for the SlimmeLezer, Growatt, and toilet screen firmware, with the same
+  # ESPHome version as the HAOS Device Builder add-on (pinned in pyproject.toml). It proves
+  # the configs build; the firmware that is actually flashed is built by the add-on, with the
+  # real secrets.
   #
   # secrets.yaml is gitignored and lives only on HAOS, so the configs are copied into
   # build/esphome next to placeholder secrets. The copy keeps a real secrets.yaml in
   # esphome/ from ever being overwritten, and build/esphome/.esphome keeps the downloaded
   # packages and the PlatformIO build between runs.
+  #
+  # The toilet screen is by far the slowest of the three: an ESP32-P4 ESP-IDF target pulls a
+  # RISC-V toolchain on a cold cache, and the config carries 128 sprites plus a 48 s FLAC.
+  # Its assets live in esphome/toilet_screen/, which the config references by relative path,
+  # so the whole directory is copied rather than individual files.
   build:
     script: |
       set -euo pipefail
       mkdir -p build/esphome
-      cp esphome/slimmelezer.yaml esphome/growatt.yaml esphome/.base.yaml build/esphome/
+      cp esphome/slimmelezer.yaml esphome/growatt.yaml esphome/toilet_screen.yaml \
+        esphome/.base.yaml build/esphome/
+      rm -rf build/esphome/toilet_screen
+      cp -R esphome/toilet_screen build/esphome/toilet_screen
       # ESPHome rejects the all-zeros key, so each run generates a throwaway one.
       cat > build/esphome/secrets.yaml <<EOF
       # PLACEHOLDERS for a compile check. Never flash firmware built from these.
@@ -30,9 +39,12 @@ tasks:
       EOF
       uv run esphome compile build/esphome/slimmelezer.yaml
       uv run esphome compile build/esphome/growatt.yaml
+      uv run esphome compile build/esphome/toilet_screen.yaml
     inputs:
       - esphome/slimmelezer.yaml
       - esphome/growatt.yaml
+      - esphome/toilet_screen.yaml
+      - esphome/toilet_screen/**/*
       - esphome/.base.yaml
       - pyproject.toml
       - uv.lock
@@ -40,6 +52,7 @@ tasks:
     outputs:
       - build/esphome/.esphome/build/slimmelezer/.pioenvs/slimmelezer/firmware.bin
       - build/esphome/.esphome/build/growatt/.pioenvs/growatt/firmware.bin
+      - build/esphome/.esphome/build/toilet-screen/build/toilet-screen.bin
     options:
       cache: true
 
