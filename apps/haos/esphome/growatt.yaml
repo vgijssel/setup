@@ -1,0 +1,149 @@
+# Growatt ShineWiFi-S dongle on a 5500MTL-S, reading the inverter over Modbus RTU. Derived
+# from https://community.home-assistant.io/t/esphome-modbus-growatt-shinewifi-s/.
+#
+# The dongle ships with Growatt's own firmware, so the first flash has to happen over USB with
+# a serial adapter: take the PCB out of the case, solder headers to the four exposed pads plus
+# GPIO0, and hold GPIO0 to ground while powering up. After that the encrypted OTA in
+# .base.yaml takes over. Set platformio upload_speed to 115200 if esptool's faster handshake
+# fails and then leaves the stub wedged.
+substitutions:
+  device_name: growatt
+  entity_id: growatt
+
+packages:
+  base: !include .base.yaml
+
+esphome:
+  name: ${device_name}
+
+# The ShineWiFi-S is reported throughout the forum thread as carrying an ESP-07S, which has
+# 4 MB of flash. The plain ESP-07 has 1 MB, and a 4 MB layout does not boot from it. Check the
+# silkscreen on the shield, or the size esptool prints while flashing, and switch to `esp07`
+# if it is 1 MB; the build then has to stay under ~512 KB, because ESP8266 OTA stages the new
+# image alongside the running one and so needs the firmware to fit in half the chip. This
+# config builds to 434 KB, which clears that on either board but not by much.
+# The ShineWiFi-E is an MT781, not an ESP, and cannot run ESPHome at all.
+esp8266:
+  board: esp07s
+
+# This setting is MANDATORY. GPIO1 and GPIO3 are UART0, the same pins the Modbus link below
+# uses, and the default logger owns UART0: it would write log lines into the RS485 stream.
+# `baud_rate: 0` detaches it; logs are still served over the API and OTA log streams.
+logger:
+  baud_rate: 0
+
+uart:
+  id: modbus_uart
+  tx_pin: GPIO1
+  rx_pin: GPIO3
+  # 9600 is the ShineWiFi-S rate. The ShineWiFi-X runs at 115200.
+  baud_rate: 9600
+
+# No `flow_control_pin`: the ShineWiFi-S transceiver switches direction on its own. The GPIO4
+# flow control seen in ShineWiFi-F and -X configs does not apply, and on this dongle GPIO4 is
+# wired to I2C instead.
+modbus:
+  id: modbus_bus
+  uart_id: modbus_uart
+
+# The Growatt 5500MTL-S speaks Growatt's v3.15 register map, which is what `protocol_version:
+# RTU` (the default) reads: input registers 0-32 in a single request per poll. `RTU2` is the
+# PROTOCOL_II map used by the newer TL-X and MIC models, where the same values live at 3000+
+# and reading them as RTU returns NaN. One read per poll matters on a 9600 baud link, which is
+# why this uses the native platform instead of a modbus_controller register per sensor.
+sensor:
+  - platform: growatt_solar
+    modbus_id: modbus_bus
+    address: 0x1
+    protocol_version: RTU
+
+    inverter_status:
+      id: inverter_status
+      internal: true
+
+    # Registers 3/4/5 and 7/8/9: the two MPPT strings, reported separately.
+    pv1:
+      voltage:
+        name: ${entity_id}_pv1_voltage
+      current:
+        name: ${entity_id}_pv1_current
+      active_power:
+        name: ${entity_id}_pv1_power
+    pv2:
+      voltage:
+        name: ${entity_id}_pv2_voltage
+      current:
+        name: ${entity_id}_pv2_current
+      active_power:
+        name: ${entity_id}_pv2_power
+
+    # Register 1: both strings combined, on the DC side of the inverter.
+    pv_active_power:
+      name: ${entity_id}_pv_power
+
+    # The 5500MTL-S is single phase, so only phase A is wired up. Register 11 (grid active
+    # power) and register 16 (phase A active power) carry the same number on this inverter.
+    phase_a:
+      voltage:
+        name: ${entity_id}_grid_voltage
+      current:
+        name: ${entity_id}_grid_current
+    active_power:
+      name: ${entity_id}_grid_power
+    frequency:
+      name: ${entity_id}_grid_frequency
+
+    # Register 28, the lifetime counter, is the one to put in the Energy dashboard: the
+    # platform already marks it `energy` / `total_increasing` in kWh. Register 26 is the
+    # inverter's own daily figure, which resets at its midnight rather than Home Assistant's.
+    #
+    # Expect every entity here to go unavailable overnight. The inverter powers the dongle, so
+    # once the strings stop producing, the ESP loses power too and the whole device drops off
+    # the network until morning. That is the hardware, not a fault. The Energy dashboard copes,
+    # because it reads long-term statistics off the lifetime counter; a template or utility
+    # sensor built on these entities has to tolerate `unavailable` itself.
+    total_energy_production:
+      name: ${entity_id}_energy_total
+    energy_production_day:
+      name: ${entity_id}_energy_today
+
+    inverter_module_temp:
+      name: ${entity_id}_temperature
+
+# Register 0, as text. The codes below are the grid-tie set; the longer lists circulating for
+# the SPF and SPH hybrids describe charge and bypass states this inverter does not have.
+text_sensor:
+  - platform: template
+    name: ${entity_id}_status
+    icon: mdi:solar-power
+    entity_category: diagnostic
+    lambda: |-
+      switch ((int) id(inverter_status).state) {
+        case 0: return {"Waiting"};
+        case 1: return {"Normal"};
+        case 3: return {"Fault"};
+        default: return {str_sprintf("Unknown (%d)", (int) id(inverter_status).state)};
+      }
+
+# The blue LED. GPIO16 is the only one of the three LED pins with no boot-strapping role, so
+# it is the safe one to drive (green is GPIO0, red is GPIO2). If it reads inverted once
+# flashed, add `inverted: true`. The polarity comes from the forum pin map, not from a meter.
+status_led:
+  pin: GPIO16
+
+# The static IP is REQUIRED for discoverability, for the same reason as the SlimmeLezer: the
+# dongle is on IoT-Local (VLAN 50) and HAOS is on VLAN 30, and mDNS does not cross VLANs, so
+# nothing can resolve `growatt.local`. With a fixed address the Device Builder uploads and
+# streams logs to it (manual_ip sets use_address) and Home Assistant adds the device by IP.
+# The address is allocated in apps/network/network.md ("VLAN 50 static allocations").
+wifi:
+  manual_ip:
+    static_ip: 192.168.50.6
+    gateway: 192.168.50.1
+    subnet: 255.255.255.0
+    dns1: 192.168.50.1
+
+# No `web_server:` on purpose. `captive_portal` auto-loads the web_server OTA platform, but
+# without a `web_server:` component nothing starts the HTTP server until the fallback hotspot
+# comes up, so the plaintext /update endpoint is never exposed on the real network. Adding
+# `web_server:` here would publish it, and would then need `ota: false` as slimmelezer.yaml does.
