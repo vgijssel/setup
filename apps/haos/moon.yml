@@ -8,9 +8,9 @@ tags:
   - scope.home-automation
   - platform.home-assistant
 tasks:
-  # Compile check for the SlimmeLezer firmware, with the same ESPHome version as the HAOS
-  # Device Builder add-on (pinned in pyproject.toml). It proves the config builds; the
-  # firmware that is actually flashed is built by the add-on, with the real secrets.
+  # Compile check for the SlimmeLezer and Growatt firmware, with the same ESPHome version as
+  # the HAOS Device Builder add-on (pinned in pyproject.toml). It proves the configs build;
+  # the firmware that is actually flashed is built by the add-on, with the real secrets.
   #
   # secrets.yaml is gitignored and lives only on HAOS, so the configs are copied into
   # build/esphome next to placeholder secrets. The copy keeps a real secrets.yaml in
@@ -20,7 +20,7 @@ tasks:
     script: |
       set -euo pipefail
       mkdir -p build/esphome
-      cp esphome/slimmelezer.yaml esphome/.base.yaml build/esphome/
+      cp esphome/slimmelezer.yaml esphome/growatt.yaml esphome/.base.yaml build/esphome/
       # ESPHome rejects the all-zeros key, so each run generates a throwaway one.
       cat > build/esphome/secrets.yaml <<EOF
       # PLACEHOLDERS for a compile check. Never flash firmware built from these.
@@ -29,14 +29,17 @@ tasks:
       api_encryption_key: "$(openssl rand -base64 32)"
       EOF
       uv run esphome compile build/esphome/slimmelezer.yaml
+      uv run esphome compile build/esphome/growatt.yaml
     inputs:
       - esphome/slimmelezer.yaml
+      - esphome/growatt.yaml
       - esphome/.base.yaml
       - pyproject.toml
       - uv.lock
       - .python-version
     outputs:
       - build/esphome/.esphome/build/slimmelezer/.pioenvs/slimmelezer/firmware.bin
+      - build/esphome/.esphome/build/growatt/.pioenvs/growatt/firmware.bin
     options:
       cache: true
 
