@@ -17,16 +17,17 @@ if [ -z "${HERMIT_STATE_DIR}" ]; then
   esac
 fi
 
-# Pinned to an exact release instead of the moving "stable" tag. Hermit v0.54.x
-# introduced a "link farm" that it prepends to PATH, which shadows bin/ and makes
-# `uv python find` resolve to a symlink directory with no lib/python3.12 beside
-# it. uv records that directory as `home` in pyvenv.cfg, so CPython falls back to
-# its compiled-in /install prefix and dies with "No module named 'encodings'".
+# Pinned to an exact release instead of the moving "stable" tag, so a new hermit
+# release cannot break CI unannounced. To bump it, set HERMIT_PINNED_VERSION and
+# INSTALL_SCRIPT_SHA256 (the sha in that release's install-<sha>.sh asset name).
+# v0.55.1 is the minimum: package manifests use the `unsupported` field since then.
+# The link farm that v0.54+ prepends to PATH breaks venvs built on hermit's
+# python3, which is why bin/hermit.hcl makes uv use its own managed Python.
 #
 # HERMIT_CHANNEL stays "stable" even though the URL is version-pinned: hermit
 # resolves its own package as hermit@${HERMIT_CHANNEL} and only knows the
 # "stable"/"canary" channels, so a version-named channel is an unknown package.
-HERMIT_PINNED_VERSION="v0.52.1"
+HERMIT_PINNED_VERSION="v0.56.1"
 export HERMIT_DIST_URL="${HERMIT_DIST_URL:-https://github.com/cashapp/hermit/releases/download/${HERMIT_PINNED_VERSION}}"
 export HERMIT_CHANNEL="${HERMIT_CHANNEL:-stable}"
 export HERMIT_EXE=${HERMIT_EXE:-${HERMIT_STATE_DIR}/pkg/hermit@${HERMIT_CHANNEL}/hermit}
@@ -44,7 +45,7 @@ if [ ! -x "${HERMIT_EXE}" ]; then
   echo "Bootstrapping ${HERMIT_EXE} from ${HERMIT_DIST_URL}" 1>&2
   INSTALL_SCRIPT="$(mktemp)"
   # This value must match that of the install script
-  INSTALL_SCRIPT_SHA256="09ed936378857886fd4a7a4878c0f0c7e3d839883f39ca8b4f2f242e3126e1c6"
+  INSTALL_SCRIPT_SHA256="3e67ed89917edf6132fc6cdf566900a17ad00296a44ca6d59c2f572eaf05dd36"
   if [ "${INSTALL_SCRIPT_SHA256}" = "BYPASS" ]; then
     curl -fsSL "${HERMIT_DIST_URL}/install.sh" -o "${INSTALL_SCRIPT}"
   else
