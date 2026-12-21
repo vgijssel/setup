@@ -101,7 +101,7 @@ here:
 | 22 | Access | `192.168.22.0/24` | yes | yes | **internet (DNAT)** | `access` guest cluster (Octelium, Cordium) |
 | 30 | Automation | `192.168.30.0/24` | yes | n/a | Trusted only | **Home Assistant (HAOS)** `.30` |
 | 40 | Trusted | `192.168.40.0/24` | yes | yes | — | MacBook, iPhone |
-| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`), WiCAN Pro |
+| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`, **slimmelezer** `.4`), WiCAN Pro |
 | 60 | IoT-Cloud | `192.168.60.0/24` | yes | **isolated** | no | dishwasher, washing machine, car charger |
 | 70 | Media | `192.168.70.0/24` | yes | **yes** | Trusted + Automation | TV, Sonos |
 | 80 | Shared Services (DMZ) | `192.168.80.0/24` | yes | yes | Trusted + Media + mesh ingress | Plex / Jellyfin media cluster |
@@ -157,7 +157,7 @@ bridged; never run two DHCP servers on one L2):
 | 22 | `.100` to `.199` | guest-cluster nodes take leases; `.200` to `.250` is the LoadBalancer range and must stay **out of the pool** | `24h` |
 | 30 | `.100`–`.199` | HAOS is **static** `192.168.30.30` | 24h |
 | 40 | `.100`–`.199` | — | 24h |
-| 50 | `.100`–`.199` | **static**: toilet-dimmer `.2`, monkey-dimmer `.3`; all other devices reserved by MAC | 24h |
+| 50 | `.100`–`.199` | **static**: toilet-dimmer `.2`, monkey-dimmer `.3`, slimmelezer `.4`; all other devices reserved by MAC | 24h |
 | 60 | `.100`–`.199` | all devices reserved by MAC | 24h |
 | 70 | `.100`–`.199` | Sonos reserved by MAC | 24h |
 | 80 | `.100`–`.199` | service IPs from `.200`–`.250` | 24h |
@@ -178,8 +178,9 @@ bridged; never run two DHCP servers on one L2):
   |---------|--------|
   | `192.168.50.2` | `toilet-dimmer` |
   | `192.168.50.3` | `monkey-dimmer` |
+  | `192.168.50.4` | `slimmelezer` (P1 meter reader, `apps/haos/esphome/slimmelezer.yaml`) |
 
-  Next free static is `.4`. Like every other reservation here these buy a stable name in Home
+  Next free static is `.5`. Like every other reservation here these buy a stable name in Home
   Assistant and nothing else; the devices are still subject to the full IoT-Local policy (no
   egress, client isolation on, inbound only from Automation).
 - DNS advertised via DHCP: the Omada gateway (`.1`), which forwards upstream.

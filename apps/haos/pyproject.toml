@@ -1,0 +1,18 @@
+[project]
+name = "setup-haos"
+version = "0.0.0"
+description = "Home Assistant OS configuration and the ESPHome device firmware it manages"
+requires-python = ">=3.12"
+# Pinned to the ESPHome Device Builder add-on version on HAOS, so `moon run haos:build`
+# compiles exactly what the add-on will build and flash.
+dependencies = ["esphome==2026.12.1"]
+
+# Not an installable package: this only provides the esphome CLI to `uv run`.
+[tool.uv]
+package = false
+# esphome 2026.12.1 is unresolvable on Intel macOS: it pins cryptography==50.0.2 while
+# aioesphomeapi caps it below 49 there. Lock only for CI (Linux) and Apple Silicon.
+environments = [
+  "sys_platform == 'linux'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]

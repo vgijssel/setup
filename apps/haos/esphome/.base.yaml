@@ -1,6 +1,6 @@
 # Enable logging
 logger:
-  level: DEBUG
+  level: INFO
 
 debug:
   update_interval: 10s
@@ -15,20 +15,22 @@ api:
   encryption:
     key: !secret api_encryption_key
 
+# OTA uploads are encrypted with the preceding API key (an empty `encryption:` reuses it).
+# This replaces the old `password:`, which ESPHome flags as wasting flash and RAM.
+# Firmware that still has a password must be reflashed over USB (or migrated with
+# `allow_plaintext_upload`) before it accepts an encrypted OTA upload.
 ota:
-  password: !secret ota_password
-  platform: esphome
+  - platform: esphome
+    encryption:
 
 wifi:
   networks:
     - ssid: !secret wifi_ssid
       password: !secret wifi_password
-    - ssid: !secret wifi_ssid_new
-      password: !secret wifi_password_new
 
   # Enable fallback hotspot (captive portal) in case wifi connection fails
   ap:
-    password: !secret wifi_password_new
+    password: !secret wifi_password
 
 captive_portal:
 
