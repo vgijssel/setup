@@ -101,7 +101,7 @@ here:
 | 22 | Access | `192.168.22.0/24` | yes | yes | **internet (DNAT)** | `access` guest cluster (Octelium, Cordium) |
 | 30 | Automation | `192.168.30.0/24` | yes | n/a | Trusted only | **Home Assistant (HAOS)** `.30` |
 | 40 | Trusted | `192.168.40.0/24` | yes | yes | — | MacBook, iPhone |
-| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`, **slimmelezer** `.4`, **dining-table-shelly** `.5`, **growatt** `.6`), WiCAN Pro |
+| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`, **slimmelezer** `.4`, **dining-table-shelly** `.5`, **growatt** `.6`, **garage-shelly** `.7`), WiCAN Pro |
 | 60 | IoT-Cloud | `192.168.60.0/24` | yes | **isolated** | no | dishwasher, washing machine, car charger |
 | 70 | Media | `192.168.70.0/24` | yes | **yes** | Trusted + Automation | TV, Sonos |
 | 80 | Shared Services (DMZ) | `192.168.80.0/24` | yes | yes | Trusted + Media + mesh ingress | Plex / Jellyfin media cluster |
@@ -181,6 +181,7 @@ bridged; never run two DHCP servers on one L2):
   | `192.168.50.4` | `slimmelezer` (P1 meter reader, `apps/haos/esphome/slimmelezer.yaml`) |
   | `192.168.50.5` | `dining-table-shelly` (**not managed from this repo**, see below) |
   | `192.168.50.6` | `growatt` (solar inverter dongle, `apps/haos/esphome/growatt.yaml`) |
+  | `192.168.50.7` | `garage-shelly` (Shelly gen 2, `apps/haos/esphome/garage-shelly.yaml`) |
 
   **This table has drifted from reality once already, so read it as a record and not as an
   authority.** `dining-table-shelly` held `.5` while the table still advertised `.5` as the
@@ -190,7 +191,7 @@ bridged; never run two DHCP servers on one L2):
   such devices may exist. **Confirm an address is dead before assigning it** — a ping from
   HAOS is enough, since VLAN 50 is client-isolated and does not answer from Trusted.
 
-  Next free static is `.7`. Like every other reservation here these buy a stable name in Home
+  Next free static is `.8`. Like every other reservation here these buy a stable name in Home
   Assistant and nothing else; the devices are still subject to the full IoT-Local policy (no
   egress, client isolation on, inbound only from Automation).
 - DNS advertised via DHCP: the Omada gateway (`.1`), which forwards upstream.

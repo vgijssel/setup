@@ -1,0 +1,26 @@
+substitutions:
+  device_name: garage-shelly
+  entity_id: garage_shelly
+  room_name: garage
+
+packages:
+  device_base: !include .shelly-1pm-plus.yaml
+  base: !include .base.yaml
+
+binary_sensor:
+  - <<: !include .basic_light_binary_sensor.yaml
+    name: ${entity_id}_input
+    pin: GPIO4
+
+# The static IP is REQUIRED for discoverability, for the same reason as the SlimmeLezer and the
+# Growatt dongle: this Shelly is on IoT-Local (VLAN 50) and HAOS is on VLAN 30, and mDNS does
+# not cross VLANs, so nothing can resolve `garage-shelly.local`. With a fixed address the
+# Device Builder uploads and streams logs to it (manual_ip sets use_address) and Home Assistant
+# adds the device by IP. The address is allocated in apps/network/network.md ("VLAN 50 static
+# allocations"); that table has drifted before, so ping `.7` from HAOS before flashing.
+wifi:
+  manual_ip:
+    static_ip: 192.168.50.7
+    gateway: 192.168.50.1
+    subnet: 255.255.255.0
+    dns1: 192.168.50.1
