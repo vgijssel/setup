@@ -26,23 +26,6 @@ metrics:
             {{- end }}
 {{- end }}
 
-{{- define "opentelemetry-collector.metrics.prometheus" -}}
-metrics:
-  readers:
-    - pull:
-        exporter:
-          prometheus:
-            host: {{ .address._0 | replace "{env!" "{env:" }}
-            port: {{ .address._1 }}
-            {{- if .Values.config.service.telemetry.resource }}
-            with_resource_constant_labels:
-              included:
-              {{- range (keys .Values.config.service.telemetry.resource | sortAlpha) }}
-              - {{ println . }}
-              {{- end }}
-            {{- end }}
-{{- end }}
-
 {{- define "opentelemetry-collector.otelsdkotlp.logs" -}}
 logs:
   processors:
@@ -57,11 +40,74 @@ logs:
             {{- end }}
 {{- end }}
 
+{{/*
+Resolve the internal telemetry resource attributes into the list format the
+Collector expects, folding in legacy map overrides set under config.
+*/}}
+{{- define "opentelemetry-collector.telemetryResource" -}}
+{{- $attributes := dict }}
+{{- $resourceAttributes := ((.Values.telemetry).resourceAttributes) | default dict }}
+{{- range $name, $attribute := $resourceAttributes.default }}
+{{- if dig "enabled" true $attribute }}
+{{- $_ := set $attributes $name $attribute.value }}
+{{- end }}
+{{- end }}
+{{- range $name, $value := $resourceAttributes.extra }}
+{{- $_ := set $attributes $name $value }}
+{{- end }}
+{{- $resource := (((.Values.config).service).telemetry).resource | default dict }}
+{{- if not (kindIs "map" $resource) }}
+{{- fail "config.service.telemetry.resource must be a map of attribute names to values, or an object with an attributes list" }}
+{{- end }}
+{{- $extra := list }}
+{{- if hasKey $resource "attributes" }}
+{{- if kindIs "slice" $resource.attributes }}
+{{- $extra = $resource.attributes }}
+{{- else }}
+{{- range $name, $value := $resource.attributes }}
+{{- $_ := set $attributes $name $value }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- range $name, $value := $resource }}
+{{- $_ := set $attributes $name $value }}
+{{- end }}
+{{- end }}
+{{- $overridden := dict }}
+{{- range $item := $extra }}
+{{- if kindIs "map" $item }}
+{{- $_ := set $overridden (toString (dig "name" "" $item)) true }}
+{{- end }}
+{{- end }}
+{{- $rendered := list }}
+{{- range $name := (keys $attributes | sortAlpha) }}
+{{- $value := get $attributes $name }}
+{{- if and (not (kindIs "invalid" $value)) (not (hasKey $overridden $name)) }}
+{{- $rendered = append $rendered (dict "name" $name "value" (toString $value)) }}
+{{- end }}
+{{- end }}
+{{- $rendered = concat $rendered $extra }}
+{{- if $rendered }}
+attributes:
+{{ toYaml $rendered }}
+{{- end }}
+{{- end }}
+
 {{- define "opentelemetry-collector.baseConfig" -}}
 {{- if .Values.alternateConfig }}
 {{- .Values.alternateConfig | toYaml }}
 {{- else}}
 {{- $config := deepCopy .Values.config }}
+{{- $service := $config.service | default dict }}
+{{- $telemetry := $service.telemetry | default dict }}
+{{- $resource := include "opentelemetry-collector.telemetryResource" . | fromYaml }}
+{{- if $resource }}
+{{- $_ := set $telemetry "resource" $resource }}
+{{- else }}
+{{- $_ := unset $telemetry "resource" }}
+{{- end }}
+{{- $_ := set $service "telemetry" $telemetry }}
+{{- $_ := set $config "service" $service }}
 {{- if .Values.internalTelemetryViaOTLP.traces.enabled }}
 {{- $_ := set $config.service "telemetry" (mustMerge $config.service.telemetry (include "opentelemetry-collector.otelsdkotlp.traces" . | fromYaml)) }}
 {{- end }}
@@ -72,11 +118,6 @@ logs:
 {{- end }}
 {{- $_ := unset $config.service.telemetry.metrics "readers" }}
 {{- $_ := set $config.service "telemetry" (mustMerge $config.service.telemetry (include "opentelemetry-collector.otelsdkotlp.metrics" . | fromYaml)) }}
-{{- else if .Values.config.service.telemetry.metrics.address }}
-{{/* First replace env: with env! so we can split the host with the port and replace it back later */}}
-{{- $address:= .Values.config.service.telemetry.metrics.address | replace "{env:" "{env!" | split ":" }}
-{{- $_ := unset $config.service.telemetry.metrics "address" }}
-{{- $_ := set $config.service "telemetry" (mustMerge (include "opentelemetry-collector.metrics.prometheus" (mustMerge (dict "address" $address) .) | fromYaml) $config.service.telemetry ) }}
 {{- end }}
 {{- if .Values.internalTelemetryViaOTLP.logs.enabled }}
 {{- $_ := set $config.service "telemetry" (mustMerge $config.service.telemetry (include "opentelemetry-collector.otelsdkotlp.logs" . | fromYaml)) }}
@@ -101,14 +142,26 @@ Build config file for daemonset OpenTelemetry Collector
 {{- if .Values.presets.hostMetrics.enabled }}
 {{- $config = (include "opentelemetry-collector.applyHostMetricsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
 {{- end }}
+{{- if .Values.presets.profiling.enabled }}
+{{- $config = (include "opentelemetry-collector.applyProfilingConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- end }}
 {{- if .Values.presets.kubeletMetrics.enabled }}
 {{- $config = (include "opentelemetry-collector.applyKubeletMetricsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
 {{- end }}
 {{- if .Values.presets.kubernetesAttributes.enabled }}
-{{- $config = (include "opentelemetry-collector.applyKubernetesAttributesConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- $config = (include "opentelemetry-collector.applyKubernetesAttributesConfig" (dict "Values" $data "config" $config "rewriteDeprecatedComponentNames" .Values.rewriteDeprecatedComponentNames) | fromYaml) }}
+{{- end }}
+{{- if .Values.presets.kubernetesObjects.enabled }}
+{{- $config = (include "opentelemetry-collector.applyKubernetesObjectsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
 {{- end }}
 {{- if .Values.presets.clusterMetrics.enabled }}
 {{- $config = (include "opentelemetry-collector.applyClusterMetricsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- end }}
+{{- if and .Values.presets.resourceDetection.enabled (or .Values.presets.resourceDetection.env.enabled .Values.presets.resourceDetection.k8s_api.enabled ((.Values.presets.resourceDetection.k8snode).enabled) .Values.presets.resourceDetection.eks.enabled .Values.presets.resourceDetection.aks.enabled .Values.presets.resourceDetection.gcp.enabled) }}
+{{- $config = (include "opentelemetry-collector.applyResourceDetectionConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- end }}
+{{- if .Values.rewriteDeprecatedComponentNames }}
+{{- $config = (include "opentelemetry-collector.rewriteDeprecatedComponentNames" (dict "config" $config) | fromYaml) }}
 {{- end }}
 {{- tpl (toYaml $config) . }}
 {{- end }}
@@ -129,30 +182,50 @@ Build config file for deployment OpenTelemetry Collector
 {{- if .Values.presets.hostMetrics.enabled }}
 {{- $config = (include "opentelemetry-collector.applyHostMetricsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
 {{- end }}
+{{- if .Values.presets.profiling.enabled }}
+{{- $config = (include "opentelemetry-collector.applyProfilingConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- end }}
 {{- if .Values.presets.kubeletMetrics.enabled }}
 {{- $config = (include "opentelemetry-collector.applyKubeletMetricsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
 {{- end }}
 {{- if .Values.presets.kubernetesAttributes.enabled }}
-{{- $config = (include "opentelemetry-collector.applyKubernetesAttributesConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- $config = (include "opentelemetry-collector.applyKubernetesAttributesConfig" (dict "Values" $data "config" $config "rewriteDeprecatedComponentNames" .Values.rewriteDeprecatedComponentNames) | fromYaml) }}
 {{- end }}
 {{- if .Values.presets.kubernetesEvents.enabled }}
 {{- $config = (include "opentelemetry-collector.applyKubernetesEventsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
 {{- end }}
+{{- if .Values.presets.kubernetesObjects.enabled }}
+{{- $config = (include "opentelemetry-collector.applyKubernetesObjectsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- end }}
 {{- if .Values.presets.clusterMetrics.enabled }}
 {{- $config = (include "opentelemetry-collector.applyClusterMetricsConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- end }}
+{{- if and .Values.presets.resourceDetection.enabled (or .Values.presets.resourceDetection.env.enabled .Values.presets.resourceDetection.k8s_api.enabled ((.Values.presets.resourceDetection.k8snode).enabled) .Values.presets.resourceDetection.eks.enabled .Values.presets.resourceDetection.aks.enabled .Values.presets.resourceDetection.gcp.enabled) }}
+{{- $config = (include "opentelemetry-collector.applyResourceDetectionConfig" (dict "Values" $data "config" $config) | fromYaml) }}
+{{- end }}
+{{- if .Values.rewriteDeprecatedComponentNames }}
+{{- $config = (include "opentelemetry-collector.rewriteDeprecatedComponentNames" (dict "config" $config) | fromYaml) }}
 {{- end }}
 {{- tpl (toYaml $config) . }}
 {{- end }}
 
 {{- define "opentelemetry-collector.applyHostMetricsConfig" -}}
+{{- $receiverName := "hostmetrics" }}
+{{- if .Values.Values.rewriteDeprecatedComponentNames }}
+{{- $receiverName = "host_metrics" }}
+{{- end }}
 {{- $config := mustMergeOverwrite (dict "service" (dict "pipelines" (dict "metrics" (dict "receivers" list)))) (include "opentelemetry-collector.hostMetricsConfig" .Values | fromYaml) .config }}
-{{- $_ := set $config.service.pipelines.metrics "receivers" (append $config.service.pipelines.metrics.receivers "hostmetrics" | uniq)  }}
+{{- $_ := set $config.service.pipelines.metrics "receivers" (append $config.service.pipelines.metrics.receivers $receiverName | uniq)  }}
 {{- $config | toYaml }}
 {{- end }}
 
 {{- define "opentelemetry-collector.hostMetricsConfig" -}}
+{{- $receiverName := "hostmetrics" }}
+{{- if .Values.rewriteDeprecatedComponentNames }}
+{{- $receiverName = "host_metrics" }}
+{{- end }}
 receivers:
-  hostmetrics:
+  {{ $receiverName }}:
     root_path: /hostfs
     collection_interval: 10s
     scrapers:
@@ -160,16 +233,17 @@ receivers:
         load:
         memory:
         disk:
+        {{- if not .Values.presets.hostMetrics.hardenedMode }}
         filesystem:
           exclude_mount_points:
             mount_points:
-              - /dev/*
-              - /proc/*
-              - /sys/*
-              - /run/k3s/containerd/*
-              - /var/lib/docker/*
-              - /var/lib/kubelet/*
-              - /snap/*
+              - '^/dev($|/)'
+              - '^/proc($|/)'
+              - '^/sys($|/)'
+              - '^/run/k3s/containerd($|/)'
+              - '^/var/lib/docker($|/)'
+              - '^/var/lib/kubelet($|/)'
+              - '^/snap($|/)'
             match_type: regexp
           exclude_fs_types:
             fs_types:
@@ -197,6 +271,7 @@ receivers:
               - sysfs
               - tracefs
             match_type: strict
+        {{- end }}
         network:
 {{- end }}
 
@@ -206,7 +281,8 @@ receivers:
 {{- if and (hasKey $vals "presets") (hasKey $vals.presets "clusterMetrics") -}}
   {{- $disableLeaderElection = $vals.presets.clusterMetrics.disableLeaderElection -}}
 {{- end -}}
-{{- $useLeaderElection := and (eq $vals.mode "daemonset") (not $disableLeaderElection) -}}
+{{- $hasMultipleReplicas := gt (int $vals.replicaCount) 1 -}}
+{{- $useLeaderElection := and (or (eq $vals.mode "daemonset") $hasMultipleReplicas) (not $disableLeaderElection) -}}
 {{- $electorName := "k8s_cluster" }}
 {{- $ctx := mustMerge (dict "namespace" (include "opentelemetry-collector.namespace" .Values) "useLeaderElection" $useLeaderElection "electorName" $electorName) .Values }}
 {{- $config := mustMergeOverwrite (dict "service" (dict "pipelines" (dict "metrics" (dict "receivers" list)))) (include "opentelemetry-collector.clusterMetricsConfig" $ctx | fromYaml) .config }}
@@ -231,22 +307,34 @@ receivers:
 {{- end }}
 
 {{- define "opentelemetry-collector.applyKubeletMetricsConfig" -}}
+{{- $receiverName := "kubeletstats" }}
+{{- if .Values.Values.rewriteDeprecatedComponentNames }}
+{{- $receiverName = "kubelet_stats" }}
+{{- end }}
 {{- $config := mustMergeOverwrite (dict "service" (dict "pipelines" (dict "metrics" (dict "receivers" list)))) (include "opentelemetry-collector.kubeletMetricsConfig" .Values | fromYaml) .config }}
-{{- $_ := set $config.service.pipelines.metrics "receivers" (append $config.service.pipelines.metrics.receivers "kubeletstats" | uniq)  }}
+{{- $_ := set $config.service.pipelines.metrics "receivers" (append $config.service.pipelines.metrics.receivers $receiverName | uniq)  }}
 {{- $config | toYaml }}
 {{- end }}
 
 {{- define "opentelemetry-collector.kubeletMetricsConfig" -}}
+{{- $receiverName := "kubeletstats" }}
+{{- if .Values.rewriteDeprecatedComponentNames }}
+{{- $receiverName = "kubelet_stats" }}
+{{- end }}
 receivers:
-  kubeletstats:
+  {{ $receiverName }}:
     collection_interval: 20s
     auth_type: "serviceAccount"
     endpoint: "${env:K8S_NODE_IP}:10250"
 {{- end }}
 
 {{- define "opentelemetry-collector.applyLogsCollectionConfig" -}}
+{{- $receiverName := "filelog" }}
+{{- if .Values.Values.rewriteDeprecatedComponentNames }}
+{{- $receiverName = "file_log" }}
+{{- end }}
 {{- $config := mustMergeOverwrite (dict "service" (dict "pipelines" (dict "logs" (dict "receivers" list)))) (include "opentelemetry-collector.logsCollectionConfig" .Values | fromYaml) .config }}
-{{- $_ := set $config.service.pipelines.logs "receivers" (append $config.service.pipelines.logs.receivers "filelog" | uniq)  }}
+{{- $_ := set $config.service.pipelines.logs "receivers" (append $config.service.pipelines.logs.receivers $receiverName | uniq)  }}
 {{- if .Values.Values.presets.logsCollection.storeCheckpoints}}
 {{- $configExtensions := mustMergeOverwrite (dict "service" (dict "extensions" list)) $config }}
 {{- $_ := set $config.service "extensions" (append $configExtensions.service.extensions "file_storage" | uniq)  }}
@@ -255,13 +343,17 @@ receivers:
 {{- end }}
 
 {{- define "opentelemetry-collector.logsCollectionConfig" -}}
+{{- $receiverName := "filelog" }}
+{{- if .Values.rewriteDeprecatedComponentNames }}
+{{- $receiverName = "file_log" }}
+{{- end }}
 {{- if .Values.presets.logsCollection.storeCheckpoints }}
 extensions:
   file_storage:
     directory: /var/lib/otelcol
 {{- end }}
 receivers:
-  filelog:
+  {{ $receiverName }}:
     include: [ /var/log/pods/*/*/*.log ]
     {{- if .Values.presets.logsCollection.includeCollectorLogs }}
     exclude: []
@@ -300,7 +392,9 @@ receivers:
 extensions:
   k8s_observer:
     auth_type: serviceAccount
+    {{- if eq .Values.mode "daemonset" }}
     node: ${env:K8S_NODE_NAME}
+    {{- end }}
 
 receivers:
   {{- if .Values.presets.annotationDiscovery.logs.enabled }}
@@ -311,7 +405,7 @@ receivers:
       enabled: true
       default_annotations:
         io.opentelemetry.discovery.logs/enabled: "true"
- {{- end }}
+  {{- end }}
   {{- if .Values.presets.annotationDiscovery.metrics.enabled }}
   receiver_creator/metrics:
     watch_observers:
@@ -321,32 +415,77 @@ receivers:
   {{- end }}
 {{- end }}
 
+{{- define "opentelemetry-collector.applyProfilingConfig" -}}
+{{- $config := mustMergeOverwrite (dict "service" (dict "pipelines" (dict "profiles" (dict "receivers" list "exporters" list)))) (include "opentelemetry-collector.profilingConfig" .Values | fromYaml) .config }}
+{{- $_ := set $config.service.pipelines.profiles "receivers" (append $config.service.pipelines.profiles.receivers "profiling" | uniq)  }}
+{{- if not $config.service.pipelines.profiles.exporters }}
+{{- $_ := set $config.service.pipelines.profiles "exporters" (list "debug") }}
+{{- end }}
+{{- $config | toYaml }}
+{{- end }}
+
+{{- define "opentelemetry-collector.profilingConfig" -}}
+receivers:
+  profiling: {}
+exporters:
+  debug: {}
+{{- end }}
+
 {{- define "opentelemetry-collector.applyKubernetesAttributesConfig" -}}
-{{- $config := mustMergeOverwrite (include "opentelemetry-collector.kubernetesAttributesConfig" .Values | fromYaml) .config }}
+{{- $processorName := "k8sattributes" }}
+{{- if .rewriteDeprecatedComponentNames }}
+{{- $processorName = "k8s_attributes" }}
+{{- end }}
+{{- $values := .Values.Values }}
+{{- $config := mustMergeOverwrite (include "opentelemetry-collector.kubernetesAttributesConfig" (dict "Values" $values "rewriteDeprecatedComponentNames" .rewriteDeprecatedComponentNames) | fromYaml) .config }}
 {{- if $config.service.pipelines.logs }}
   {{- $config = mustMergeOverwrite (dict "service" (dict "pipelines" (dict "logs" (dict "processors" list)))) $config }}
-  {{- if not (has "k8sattributes" $config.service.pipelines.logs.processors) }}
-    {{- $_ := set $config.service.pipelines.logs "processors" (prepend $config.service.pipelines.logs.processors "k8sattributes" | uniq)  }}
+  {{- if not (or (has "k8sattributes" $config.service.pipelines.logs.processors) (has "k8s_attributes" $config.service.pipelines.logs.processors)) }}
+    {{- $_ := set $config.service.pipelines.logs "processors" (prepend $config.service.pipelines.logs.processors $processorName | uniq)  }}
   {{- end }}
 {{- end }}
 {{- if and $config.service.pipelines.metrics }}
   {{- $config = mustMergeOverwrite (dict "service" (dict "pipelines" (dict "metrics" (dict "processors" list)))) $config }}
-  {{- if not (has "k8sattributes" $config.service.pipelines.metrics.processors) }}
-    {{- $_ := set $config.service.pipelines.metrics "processors" (prepend $config.service.pipelines.metrics.processors "k8sattributes" | uniq)  }}
+  {{- if not (or (has "k8sattributes" $config.service.pipelines.metrics.processors) (has "k8s_attributes" $config.service.pipelines.metrics.processors)) }}
+    {{- $_ := set $config.service.pipelines.metrics "processors" (prepend $config.service.pipelines.metrics.processors $processorName | uniq)  }}
   {{- end }}
 {{- end }}
 {{- if and $config.service.pipelines.traces }}
   {{- $config = mustMergeOverwrite (dict "service" (dict "pipelines" (dict "traces" (dict "processors" list)))) $config }}
-  {{- if not (has "k8sattributes" $config.service.pipelines.traces.processors) }}
-    {{- $_ := set $config.service.pipelines.traces "processors" (prepend $config.service.pipelines.traces.processors "k8sattributes" | uniq)  }}
+  {{- if not (or (has "k8sattributes" $config.service.pipelines.traces.processors) (has "k8s_attributes" $config.service.pipelines.traces.processors)) }}
+    {{- $_ := set $config.service.pipelines.traces "processors" (prepend $config.service.pipelines.traces.processors $processorName | uniq)  }}
+  {{- end }}
+{{- end }}
+{{- if $config.service.pipelines.profiles }}
+  {{- $config = mustMergeOverwrite (dict "service" (dict "pipelines" (dict "profiles" (dict "processors" list)))) $config }}
+  {{- if not (or (has "k8sattributes" $config.service.pipelines.profiles.processors) (has "k8s_attributes" $config.service.pipelines.profiles.processors)) }}
+    {{- $_ := set $config.service.pipelines.profiles "processors" (prepend $config.service.pipelines.profiles.processors $processorName | uniq)  }}
+  {{- end }}
+  {{- $processorBlock := index $config.processors $processorName }}
+  {{- $podAssoc := $processorBlock.pod_association }}
+  {{- $containerIdSource := dict "sources" (list (dict "from" "resource_attribute" "name" "container.id")) }}
+  {{- $hasContainerId := false }}
+  {{- range $podAssoc }}
+    {{- range .sources }}
+      {{- if and (eq .from "resource_attribute") (eq .name "container.id") }}
+        {{- $hasContainerId = true }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+  {{- if not $hasContainerId }}
+    {{- $_ := set $processorBlock "pod_association" (prepend $podAssoc $containerIdSource) }}
   {{- end }}
 {{- end }}
 {{- $config | toYaml }}
 {{- end }}
 
 {{- define "opentelemetry-collector.kubernetesAttributesConfig" -}}
+{{- $processorName := "k8sattributes" }}
+{{- if .rewriteDeprecatedComponentNames }}
+{{- $processorName = "k8s_attributes" }}
+{{- end }}
 processors:
-  k8sattributes:
+  {{ $processorName }}:
   {{- if eq .Values.mode "daemonset" }}
     filter:
       node_from_env_var: K8S_NODE_NAME
@@ -380,8 +519,9 @@ processors:
         - k8s.cronjob.name
         - k8s.statefulset.name
         - k8s.statefulset.uid
-        - container.image.tag
+        - container.image.tags
         - container.image.name
+        - container.id
         - k8s.cluster.uid
         - service.namespace
         - service.name
@@ -436,12 +576,20 @@ processors:
 {{- end }}
 
 {{- define "opentelemetry-collector.applyKubernetesEventsConfig" -}}
+{{- $receiverName := "k8sobjects" -}}
+{{- if .Values.Values.presets.kubernetesEvents.useK8sEventsReceiver -}}
+{{- $receiverName = "k8s_events" -}}
+{{- end -}}
 {{- $config := mustMergeOverwrite (dict "service" (dict "pipelines" (dict "logs" (dict "receivers" list)))) (include "opentelemetry-collector.kubernetesEventsConfig" .Values | fromYaml) .config }}
-{{- $_ := set $config.service.pipelines.logs "receivers" (append $config.service.pipelines.logs.receivers "k8sobjects" | uniq)  }}
+{{- $_ := set $config.service.pipelines.logs "receivers" (append $config.service.pipelines.logs.receivers $receiverName | uniq)  }}
 {{- $config | toYaml }}
 {{- end }}
 
 {{- define "opentelemetry-collector.kubernetesEventsConfig" -}}
+{{- if .Values.presets.kubernetesEvents.useK8sEventsReceiver -}}
+receivers:
+  k8s_events: {}
+{{- else -}}
 receivers:
   k8sobjects:
     objects:
@@ -451,6 +599,171 @@ receivers:
         exclude_watch_type:
           - "DELETED"
 {{- end }}
+{{- end }}
+
+{{- define "opentelemetry-collector.applyKubernetesObjectsConfig" -}}
+{{- $vals := .Values.Values -}}
+{{- $disableLeaderElection := false -}}
+{{- if and (hasKey $vals "presets") (hasKey $vals.presets "kubernetesObjects") -}}
+  {{- $disableLeaderElection = $vals.presets.kubernetesObjects.disableLeaderElection -}}
+{{- end -}}
+{{- $useLeaderElection := and (eq $vals.mode "daemonset") (not $disableLeaderElection) -}}
+{{- $electorName := "k8s_objects" }}
+{{- $ctx := mustMerge (dict "namespace" (include "opentelemetry-collector.namespace" .Values) "useLeaderElection" $useLeaderElection "electorName" $electorName) .Values }}
+{{- $objectsYaml := include "opentelemetry-collector.kubernetesObjectsConfig" $ctx | fromYaml }}
+{{- $newObjects := (index $objectsYaml.receivers "k8sobjects").objects }}
+{{- $existingObjects := list }}
+{{- if .config.receivers }}
+{{- if index .config.receivers "k8sobjects" }}
+{{- if (index .config.receivers "k8sobjects").objects }}
+{{- $existingObjects = (index .config.receivers "k8sobjects").objects }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $allObjects := concat $newObjects $existingObjects }}
+{{- $config := mustMergeOverwrite (dict "service" (dict "pipelines" (dict "logs" (dict "receivers" list)))) $objectsYaml .config }}
+{{- $_ := set (index $config.receivers "k8sobjects") "objects" $allObjects }}
+{{- if $useLeaderElection }}
+{{- $configExtensions := mustMergeOverwrite (dict "service" (dict "extensions" list)) $config }}
+{{- $_ := set $config.service "extensions" (append $configExtensions.service.extensions (printf "k8s_leader_elector/%s" $electorName) | uniq) }}
+{{- end }}
+{{- $_ := set $config.service.pipelines.logs "receivers" (append $config.service.pipelines.logs.receivers "k8sobjects" | uniq) }}
+{{- $config | toYaml }}
+{{- end }}
+
+{{- define "opentelemetry-collector.kubernetesObjectsConfig" -}}
+{{- $preset := .Values.presets.kubernetesObjects -}}
+{{- if .useLeaderElection }}
+{{- include "opentelemetry-collector.leaderElectionConfig" (dict "name" .electorName "leaseName" "k8s.objects.receiver.opentelemetry.io" "leaseNamespace" .namespace) }}
+{{- end }}
+receivers:
+  k8sobjects:
+    {{- if .useLeaderElection }}
+    k8s_leader_elector: k8s_leader_elector/{{ .electorName }}
+    {{- end }}
+    objects:
+{{- if $preset.core.enabled }}
+{{- range list "namespaces" "pods" "nodes" "services" "serviceaccounts" }}
+      - name: {{ . }}
+        mode: pull
+{{- if $preset.watch }}
+      - name: {{ . }}
+        mode: watch
+{{- end }}
+{{- end }}
+{{- range list "deployments" "replicasets" "daemonsets" "statefulsets" }}
+      - name: {{ . }}
+        mode: pull
+        group: apps
+{{- if $preset.watch }}
+      - name: {{ . }}
+        mode: watch
+        group: apps
+{{- end }}
+{{- end }}
+{{- range list "jobs" "cronjobs" }}
+      - name: {{ . }}
+        mode: pull
+        group: batch
+{{- if $preset.watch }}
+      - name: {{ . }}
+        mode: watch
+        group: batch
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $preset.rbac.enabled }}
+{{- range list "roles" "rolebindings" "clusterroles" "clusterrolebindings" }}
+      - name: {{ . }}
+        mode: pull
+        group: rbac.authorization.k8s.io
+{{- if $preset.watch }}
+      - name: {{ . }}
+        mode: watch
+        group: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $preset.storage.enabled }}
+{{- range list "storageclasses" }}
+      - name: {{ . }}
+        mode: pull
+        group: storage.k8s.io
+{{- if $preset.watch }}
+      - name: {{ . }}
+        mode: watch
+        group: storage.k8s.io
+{{- end }}
+{{- end }}
+{{- range list "persistentvolumes" "persistentvolumeclaims" }}
+      - name: {{ . }}
+        mode: pull
+{{- if $preset.watch }}
+      - name: {{ . }}
+        mode: watch
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $preset.networking.enabled }}
+{{- range list "ingresses" "networkpolicies" }}
+      - name: {{ . }}
+        mode: pull
+        group: networking.k8s.io
+{{- if $preset.watch }}
+      - name: {{ . }}
+        mode: watch
+        group: networking.k8s.io
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $preset.autoscaling.enabled }}
+      - name: horizontalpodautoscalers
+        mode: pull
+        group: autoscaling
+{{- if $preset.watch }}
+      - name: horizontalpodautoscalers
+        mode: watch
+        group: autoscaling
+{{- end }}
+{{- if $preset.autoscaling.vpa.enabled }}
+      - name: verticalpodautoscalers
+        mode: pull
+        group: autoscaling.k8s.io
+{{- if $preset.watch }}
+      - name: verticalpodautoscalers
+        mode: watch
+        group: autoscaling.k8s.io
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $preset.policy.enabled }}
+      - name: poddisruptionbudgets
+        mode: pull
+        group: policy
+{{- if $preset.watch }}
+      - name: poddisruptionbudgets
+        mode: watch
+        group: policy
+{{- end }}
+{{- end }}
+{{- if $preset.apiExtensions.enabled }}
+      - name: customresourcedefinitions
+        mode: pull
+        group: apiextensions.k8s.io
+{{- if $preset.watch }}
+      - name: customresourcedefinitions
+        mode: watch
+        group: apiextensions.k8s.io
+{{- end }}
+{{- end }}
+{{- if $preset.events.enabled }}
+      - name: events
+        mode: watch
+        group: events.k8s.io
+        exclude_watch_type:
+          - "DELETED"
+{{- end }}
+{{- end }}
 
 {{- define "opentelemetry-collector.leaderElectionConfig" -}}
 extensions:
@@ -458,4 +771,136 @@ extensions:
     auth_type: serviceAccount
     lease_name: {{ .leaseName }}
     lease_namespace: {{ .leaseNamespace }}
+{{- end }}
+
+{{- define "opentelemetry-collector.applyResourceDetectionConfig" -}}
+{{- $config := .config }}
+{{- $processors := get $config "processors" | default dict }}
+{{- $resourceDetectionProcessor := get $processors "resourcedetection/env" | default dict }}
+{{- $detectors := get $resourceDetectionProcessor "detectors" | default list }}
+{{- if .Values.Values.presets.resourceDetection.env.enabled }}
+{{- $detectors = append $detectors "env" | uniq }}
+{{- end }}
+{{- if ((.Values.Values.presets.resourceDetection.k8snode).enabled) }}
+{{- $detectors = append $detectors "k8snode" | uniq }}
+{{- else if ((.Values.Values.presets.resourceDetection.k8s_api).enabled) }}
+{{- $detectors = append $detectors "k8s_api" | uniq }}
+{{- end }}
+{{- if .Values.Values.presets.resourceDetection.aks.enabled }}
+{{- $aksConfig := include "opentelemetry-collector.resourceDetectionAksDetectorConfig" . | fromYaml }}
+{{- $resourceDetectionProcessor = mustMergeOverwrite $resourceDetectionProcessor $aksConfig }}
+{{- $detectors = append $detectors "aks" | uniq }}
+{{- end }}
+{{- if .Values.Values.presets.resourceDetection.eks.enabled }}
+{{- $eksConfig := include "opentelemetry-collector.resourceDetectionEksDetectorConfig" . | fromYaml }}
+{{- $resourceDetectionProcessor = mustMergeOverwrite $resourceDetectionProcessor $eksConfig }}
+{{- $detectors = append $detectors "eks" | uniq }}
+{{- end }}
+{{- if .Values.Values.presets.resourceDetection.gcp.enabled }}
+{{- $gcpConfig := include "opentelemetry-collector.resourceDetectionGcpDetectorConfig" . | fromYaml }}
+{{- $resourceDetectionProcessor = mustMergeOverwrite $resourceDetectionProcessor $gcpConfig }}
+{{- $detectors = append $detectors "gcp" | uniq }}
+{{- end }}
+{{- $_ := set $resourceDetectionProcessor "detectors" $detectors }}
+{{- $_ := set $processors "resourcedetection/env" $resourceDetectionProcessor }}
+{{- $_ := set $config "processors" $processors }}
+{{- if $config.service.pipelines.logs }}
+  {{- $config = mustMergeOverwrite (dict "service" (dict "pipelines" (dict "logs" (dict "processors" list)))) $config }}
+  {{- if not (has "resourcedetection/env" $config.service.pipelines.logs.processors) }}
+    {{- $_ := set $config.service.pipelines.logs "processors" (prepend $config.service.pipelines.logs.processors "resourcedetection/env" | uniq) }}
+  {{- end }}
+{{- end }}
+{{- if $config.service.pipelines.metrics }}
+  {{- $config = mustMergeOverwrite (dict "service" (dict "pipelines" (dict "metrics" (dict "processors" list)))) $config }}
+  {{- if not (has "resourcedetection/env" $config.service.pipelines.metrics.processors) }}
+    {{- $_ := set $config.service.pipelines.metrics "processors" (prepend $config.service.pipelines.metrics.processors "resourcedetection/env" | uniq) }}
+  {{- end }}
+{{- end }}
+{{- if $config.service.pipelines.traces }}
+  {{- $config = mustMergeOverwrite (dict "service" (dict "pipelines" (dict "traces" (dict "processors" list)))) $config }}
+  {{- if not (has "resourcedetection/env" $config.service.pipelines.traces.processors) }}
+    {{- $_ := set $config.service.pipelines.traces "processors" (prepend $config.service.pipelines.traces.processors "resourcedetection/env" | uniq) }}
+  {{- end }}
+{{- end }}
+{{- $config | toYaml }}
+{{- end }}
+
+{{- define "opentelemetry-collector.resourceDetectionEksDetectorConfig" -}}
+timeout: 15s
+eks:
+  resource_attributes:
+    k8s.cluster.name:
+      enabled: true
+{{- end -}}
+
+{{- define "opentelemetry-collector.resourceDetectionAksDetectorConfig" -}}
+aks:
+  resource_attributes:
+    k8s.cluster.name:
+      enabled: true
+{{- end -}}
+
+{{- define "opentelemetry-collector.resourceDetectionGcpDetectorConfig" -}}
+gcp:
+  resource_attributes:
+    k8s.cluster.name:
+      enabled: true
+{{- end -}}
+
+{{- define "opentelemetry-collector.rewriteDeprecatedComponentNames" -}}
+{{- $config := .config }}
+{{- $renames := include "opentelemetry-collector.deprecatedComponentRenames" . | fromYaml }}
+{{- range $kind, $table := (dig "components" dict $renames) }}
+  {{- $section := index $config $kind }}
+  {{- range $old, $new := $table }}
+    {{- if $section }}
+      {{- range $key, $val := $section }}
+        {{- if or (eq $key $old) (hasPrefix (printf "%s/" $old) $key) }}
+          {{- $newKey := $new }}
+          {{- if hasPrefix (printf "%s/" $old) $key }}
+            {{- $newKey = $key | replace (printf "%s/" $old) (printf "%s/" $new) }}
+          {{- end }}
+          {{- $existing := index $section $newKey | default dict }}
+          {{- $_ := set $section $newKey (mustMergeOverwrite $existing $val) }}
+          {{- $_ := unset $section $key }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- range $signal, $pipeline := $config.service.pipelines }}
+      {{- $refs := index $pipeline $kind }}
+      {{- if and $pipeline $refs }}
+        {{- $newRefs := list }}
+        {{- range $refs }}
+          {{- if eq . $old }}
+            {{- $newRefs = append $newRefs $new }}
+          {{- else if hasPrefix (printf "%s/" $old) . }}
+            {{- $newRefs = append $newRefs (. | replace (printf "%s/" $old) (printf "%s/" $new)) }}
+          {{- else }}
+            {{- $newRefs = append $newRefs . }}
+          {{- end }}
+        {{- end }}
+        {{- $_ := set $pipeline $kind ($newRefs | uniq) }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- $detectorRenames := dig "detectors" dict $renames }}
+{{- if $detectorRenames }}
+  {{- range $key, $proc := (index $config "processors") }}
+    {{- if and $proc (or (eq $key "resourcedetection") (hasPrefix "resourcedetection/" $key)) (index $proc "detectors") }}
+      {{- $newDetectors := list }}
+      {{- range (index $proc "detectors") }}
+        {{- $name := . }}
+        {{- range $old, $new := $detectorRenames }}
+          {{- if eq $name $old }}
+            {{- $name = $new }}
+          {{- end }}
+        {{- end }}
+        {{- $newDetectors = append $newDetectors $name }}
+      {{- end }}
+      {{- $_ := set $proc "detectors" ($newDetectors | uniq) }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- $config | toYaml }}
 {{- end }}

@@ -1,17 +1,21 @@
-mode: deployment
+mode: daemonset
 
 image:
   repository: "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-k8s"
+
+command:
+  name: "otelcol-k8s"
+
+presets:
+  hostMetrics:
+    enabled: true
+
+config:
+  receivers:
+    hostmetrics:
+      collection_interval: 60s
 
 resources:
   limits:
     cpu: 100m
     memory: 200M
-
-config:
-  service:
-    telemetry:
-      metrics:
-        address: 0.0.0.0:8888
-      resource:
-        "k8s.namespace.name": "default"
