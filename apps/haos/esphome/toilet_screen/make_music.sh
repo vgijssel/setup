@@ -1,30 +1,30 @@
 #!/usr/bin/env bash
-# Re-cut sauna-music.flac from the source album.
+# Rebuild hedwig-theme.flac.
 #
-# "Calm Pill 11 - The Healing Lake" by Alaeddin Hallak, released CC0 1.0 (public domain
-# dedication) at https://archive.org/details/CalmPills. CC0 is why this one was chosen over
-# the many CC BY-NC albums alongside it: firmware carries no attribution notice, and an
-# NC clause would be questionable in a fixture that is arguably part of a household.
+# Unlike the CC0 ambient track this replaced, there is no source recording to download:
+# make_music.py synthesises the theme from a note list. See its docstring for the
+# licensing position, which is weaker than the CC0 one and deliberately so.
 #
-# The source is a 60-minute, 148 MB mix. ffmpeg seeks it over HTTP range requests, so only
-# the excerpt is transferred rather than the whole file.
-#
-# 16 kHz mono 16-bit is not a compromise forced by flash: it matches the speaker's own
-# configured format, so ESPHome never resamples at playback time. The 8 ohm micro speaker
-# cannot reproduce anything the lost bandwidth contained.
+# ffmpeg only containerises here. Everything that shapes the audio -- the 16 kHz mono
+# 16-bit format the speaker is configured for, the level, the reverb, and the seamless loop
+# point -- is done in Python, because every ffmpeg filter that could do the same job is
+# dynamic and would treat the two ends of the file differently, which is exactly the seam
+# the generator exists to avoid.
 set -euo pipefail
 
-START=${START:-00:15:00}
-LENGTH=${LENGTH:-300} # seconds; the loop interval in toilet_screen.yaml must match
-OUT=${OUT:-sauna-music.flac}
+OUT=${OUT:-hedwig-theme.flac}
 
-URL="https://archive.org/download/CalmPills/Uplifting_Pills_-_Calm_Pill_11_-_The_Healing_Lake_8BE609A8-7115-4273-8A1A-CE5738459E7A.mp3"
+uv run --with 'numpy==2.2.1' python make_music.py
 
+# -compression_level 12 is the slowest and smallest setting; this runs by hand, not in CI,
+# and every byte sits in a 32 MB flash the rest of the firmware also has to fit in.
 ffmpeg -hide_banner -loglevel error -y \
-  -user_agent "esphome-toilet-screen/1.0" \
-  -ss "${START}" -t "${LENGTH}" -i "${URL}" \
-  -ac 1 -ar 16000 -sample_fmt s16 \
-  -af "highpass=f=120,loudnorm=I=-16:TP=-1.5:LRA=9,afade=t=in:st=0:d=2.5,afade=t=out:st=$((LENGTH - 5)):d=5" \
-  -c:a flac "${OUT}"
+  -i hedwig-theme.wav \
+  -c:a flac -compression_level 12 "${OUT}"
 
+rm -f hedwig-theme.wav
 ls -lh "${OUT}"
+
+# The clip length. `delay:` in the theme_loop script in toilet_screen.yaml must match it,
+# or the loop either overlaps itself or leaves a silent gap.
+ffprobe -v error -show_entries format=duration -of csv=p=0 "${OUT}"

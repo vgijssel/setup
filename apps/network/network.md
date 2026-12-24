@@ -194,7 +194,7 @@ bridged; never run two DHCP servers on one L2):
 
   Next free static is `.9`. **The toilet screen was moved off `.7`, which is this table's
   warning coming true a second time.** `.7` was reserved for the panel before being confirmed
-  dead, exactly as the paragraph above forbids, and `garage-shelly` was then allocated it. The
+  dead, exactly as the preceding paragraph forbids, and `garage-shelly` was then allocated it. The
   clash was caught by scanning VLAN 50 for the ESPHome API port rather than by a ping, which is
   the better check here: `.7` answers a TCP handshake naming itself `garage-shelly`, whereas a
   ping only proves something is there. `.8` and `.9` answered neither. This was caught before
