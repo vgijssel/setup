@@ -413,6 +413,25 @@ lvgl:
   touchscreens:
     - main_touch
   bg_color: 0x090615
+  # A quarter turn anticlockwise. ESPHome's rotation angles are CLOCKWISE, so "left" is 270
+  # rather than 90; swap the two if the panel ends up a half turn out from what was wanted.
+  #
+  # This has to live here and not under `display:`. ESPHome rejects `rotation:` in a display
+  # that LVGL drives, by name: "use of 'rotation' in the display config is not compatible with
+  # LVGL, please set rotation in the LVGL config instead."
+  #
+  # It costs a per-flush rotate, which is affordable only because of the chip. The ST7703
+  # profile declares no MADCTL transforms and mipi_dsi reports has_hardware_rotation=False, so
+  # LVGL cannot push the turn into the panel and falls back to rotating in software. On the
+  # ESP32-P4 that fallback is handed to the PPA, the same fixed-function unit the pre-rotated
+  # sprites exist to keep fed, so the turn costs DMA bandwidth rather than CPU. Watch the frame
+  # rate at VERBOSE after changing this: if ppa_register_client ever fails, LVGL logs "software"
+  # instead of "software (PPA accelerated)" and silently moves the rotate onto the CPU.
+  #
+  # Nothing else in this config needed adjusting. The panel is square, so LVGL's coordinate
+  # space is still 720x720 and every widget position and the animation's screen bounds hold
+  # unchanged; input coordinates are transformed by LvglComponent::rotate_coordinates.
+  rotation: 270
   # The default (0) renders straight into the MIPI-DSI framebuffer, which lives in PSRAM, so
   # every alpha blend becomes a read-modify-write across the PSRAM bus; measured at roughly
   # 100 CPU cycles per pixel. A partial buffer renders into cached internal RAM and copies
