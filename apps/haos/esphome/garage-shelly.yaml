@@ -12,6 +12,58 @@ binary_sensor:
     name: ${entity_id}_input
     pin: GPIO4
 
+# The metering half of this board. It measures with a BL0937, an HLW8012 clone that reports over
+# two pulse outputs, so this is the `hlw8012` platform and NOT `ade7953_i2c`: the ADE7953 is what
+# the Shelly 2.5 and the Gen3 models carry, and nothing here answers on I2C. `model: BL0937` is
+# mandatory rather than cosmetic, because the BL0937 reads SEL inverted; left on the default
+# HLW8012 model the mode switch runs backwards and the voltage and current readings trade places
+# on every cycle, which no amount of calibration converges. Pin map from
+# https://devices.esphome.io/devices/shelly-plus-1pm/, which also matches the single-core
+# ESP32-U4WDH options the device_base package already sets.
+#
+# This is additive: the other ten devices sharing the device_base package keep their current
+# entities, which is why it lives here rather than in that package.
+sensor:
+  - platform: hlw8012
+    model: BL0937
+    sel_pin:
+      number: GPIO23
+      inverted: true
+    cf_pin:
+      number: GPIO5
+      # GPIO5 is an ESP32 strapping pin (SDIO slave timing). Nothing drives it at boot here, so
+      # the warning is noise, but ESPHome prints it on every build unless it is waived.
+      ignore_strapping_warning: true
+    cf1_pin: GPIO18
+
+    # Rough board estimates, not measurements. The shunt is a 1 mOhm resistor with 10-20%
+    # tolerance, so power can land several percent out. To calibrate, read a known resistive
+    # load (a heater, >=1 kW, power factor ~1) against a reference meter: a LARGER
+    # current_resistor lowers the reported current and power, and a SMALLER voltage_divider
+    # lowers the reported voltage. Fix voltage first, since current is derived against it.
+    current_resistor: 0.001
+    voltage_divider: 1925
+
+    # Only CF (power) is continuous; CF1 time-shares one pin between voltage and current, so each
+    # of those refreshes every `change_mode_every` intervals - 20 seconds here, against 10 for
+    # power. Raising change_mode_every trades their freshness for fewer discarded settling reads;
+    # this is the upstream value and is already generous for a light circuit.
+    change_mode_every: 2
+    update_interval: 10s
+
+    power:
+      name: ${entity_id}_power
+    voltage:
+      name: ${entity_id}_voltage
+    current:
+      name: ${entity_id}_current
+    # Counts CF pulses since boot and is published as `total_increasing`, so this is the entity
+    # for the Energy dashboard. Home Assistant reads the reset-to-zero after a power cut or an
+    # OTA as a new cycle rather than as negative consumption. No `total_daily_energy` here - that
+    # would integrate the power sensor a second time and double-count whatever it missed.
+    energy:
+      name: ${entity_id}_energy
+
 # The static IP is REQUIRED for discoverability, for the same reason as the SlimmeLezer and the
 # Growatt dongle: this Shelly is on IoT-Local (VLAN 50) and HAOS is on VLAN 30, and mDNS does
 # not cross VLANs, so nothing can resolve `garage-shelly.local`. With a fixed address the
