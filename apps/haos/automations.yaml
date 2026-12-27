@@ -1720,3 +1720,43 @@
         media_content_type: music
         metadata: {}
   mode: single
+- id: toilet_screen_occupancy_lights
+  alias: Toilet - Screen Occupancy Lights
+  description: Drive the toilet light from the ESP32-P4 panel's Occupied switch. The
+    panel owns the state; this only reflects it.
+  triggers:
+  - trigger: state
+    entity_id: switch.toilet_toilet_screen_occupied
+    from: 'off'
+    to: 'on'
+    id: occupied
+  - trigger: state
+    entity_id: switch.toilet_toilet_screen_occupied
+    from: 'on'
+    to: 'off'
+    id: vacant
+  conditions: []
+  actions:
+  - choose:
+    - conditions:
+      - condition: trigger
+        id: occupied
+      sequence:
+      - action: light.turn_on
+        target:
+          entity_id: light.shellydimmerg4_acebe6fca324
+        data:
+          brightness_pct: 100
+          transition: 1
+    - conditions:
+      - condition: trigger
+        id: vacant
+      sequence:
+      - action: light.turn_off
+        target:
+          entity_id: light.shellydimmerg4_acebe6fca324
+        data:
+          transition: 1
+  mode: queued
+  max: 10
+  max_exceeded: silent
