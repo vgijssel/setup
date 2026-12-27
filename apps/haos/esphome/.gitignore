@@ -3,3 +3,10 @@
 # You can modify this file to suit your needs.
 /.esphome/
 /secrets.yaml
+
+# A paste buffer, not an artefact. make_sparkles.py emits the frame table here for copying
+# into the animation lambda in toilet_screen.yaml; the copy in that file is the real one.
+# Checking both in would invite them to disagree, so diff them after regenerating instead.
+/toilet_screen/sparkle_frames.txt
+# Intermediate: make_music.sh encodes it to FLAC and deletes it.
+/toilet_screen/hedwig-theme.wav

@@ -182,6 +182,7 @@ bridged; never run two DHCP servers on one L2):
   | `192.168.50.5` | `dining-table-shelly` (**not managed from this repo**, see below) |
   | `192.168.50.6` | `growatt` (solar inverter dongle, `apps/haos/esphome/growatt.yaml`) |
   | `192.168.50.7` | `garage-shelly` (Shelly gen 2, `apps/haos/esphome/garage-shelly.yaml`) |
+  | `192.168.50.8` | `toilet-screen` (ESP32-P4 touchscreen panel, `apps/haos/esphome/toilet_screen.yaml`) |
 
   **This table has drifted from reality once already, so read it as a record and not as an
   authority.** `dining-table-shelly` held `.5` while the table still advertised `.5` as the
@@ -191,7 +192,14 @@ bridged; never run two DHCP servers on one L2):
   such devices may exist. **Confirm an address is dead before assigning it** — a ping from
   HAOS is enough, since VLAN 50 is client-isolated and does not answer from Trusted.
 
-  Next free static is `.8`. Like every other reservation here these buy a stable name in Home
+  Next free static is `.9`. **The toilet screen was moved off `.7`, which is this table's
+  warning coming true a second time.** `.7` was reserved for the panel before being confirmed
+  dead, exactly as the preceding paragraph forbids, and `garage-shelly` was then allocated it. The
+  clash was caught by scanning VLAN 50 for the ESPHome API port rather than by a ping, which is
+  the better check here: `.7` answers a TCP handshake naming itself `garage-shelly`, whereas a
+  ping only proves something is there. `.8` and `.9` answered neither. This was caught before
+  the panel was ever flashed with `.7`, so nothing had to be reflashed.
+  Like every other reservation here these buy a stable name in Home
   Assistant and nothing else; the devices are still subject to the full IoT-Local policy (no
   egress, client isolation on, inbound only from Automation).
 - DNS advertised via DHCP: the Omada gateway (`.1`), which forwards upstream.

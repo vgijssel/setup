@@ -1,0 +1,521 @@
+substitutions:
+  device_name: toilet-screen
+  entity_id: toilet_screen
+
+packages:
+  base: !include .base.yaml
+
+esphome:
+  name: ${device_name}
+
+# The ESP32-P4 has no radio of its own and no Arduino support, so this is an ESP-IDF build
+# with the Wi-Fi coming off an onboard ESP32-C6 over SDIO (see `esp32_hosted` below).
+esp32:
+  board: esp32-p4-evboard
+  flash_size: 32MB
+  cpu_frequency: 360MHz
+  # UNIT SPECIFIC. `esptool chip-id` reported rev v1.3 on this board, and ESPHome otherwise
+  # assumes production rev3 silicon, warning rather than failing. A replacement board with
+  # rev3.x silicon must have this removed. The same split applies to Waveshare's factory
+  # images: `..._FactoryOnly_20261209.bin` covers rev 1.00-1.99, `..._20261208.bin` rev 3.x.
+  engineering_sample: true
+  framework:
+    type: esp-idf
+    advanced:
+      enable_idf_experimental_features: true
+    # Deliberately empty. Community configs for this board set CONFIG_SPIRAM_FETCH_INSTRUCTIONS
+    # and CONFIG_SPIRAM_RODATA; measured here they changed the animation frame rate by nothing,
+    # and they only exist to free internal RAM this config is not short of.
+    sdkconfig_options: {}
+
+# Holds the 720x720x16bpp framebuffer, LVGL's draw buffer and the audio decode buffer.
+psram:
+  speed: 200MHz
+
+logger:
+  # The onboard CH343 USB-UART bridge is wired to UART0, so this is what `esphome logs`
+  # reads over the USB-C port.
+  hardware_uart: UART0
+
+# --- Network -------------------------------------------------------------------------
+# Wi-Fi is provided by an onboard ESP32-C6 reached over 4-bit SDIO. ESPHome pins the host
+# side of esp-hosted (v3.0.10 as of 2026.12) and the co-processor must run the matching
+# image or the link comes up and then drops packets. Waveshare's own tooling ships
+# `c6/esp_hosted-3.0.10.bin`, and the stock co-processor firmware on this unit matched, so
+# no reflash was needed. `esphome.io/components/esp32_hosted` documents an `update:`
+# platform that can push a matching image from the host should that ever stop being true.
+esp32_hosted:
+  active_high: true
+  variant: ESP32C6
+  reset_pin: GPIO54
+  cmd_pin: GPIO19
+  clk_pin: GPIO18
+  d0_pin: GPIO14
+  d1_pin: GPIO15
+  d2_pin: GPIO16
+  d3_pin: GPIO17
+
+# Static for the same reason as slimmelezer.yaml: this sits on IoT-Local (VLAN 50) while
+# HAOS is on VLAN 30, and mDNS does not cross VLANs, so neither Home Assistant nor the
+# Device Builder can resolve `toilet-screen.local`. The address is recorded in
+# apps/network/network.md under "VLAN 50 static allocations."
+wifi:
+  manual_ip:
+    static_ip: 192.168.50.8
+    gateway: 192.168.50.1
+    subnet: 255.255.255.0
+    dns1: 192.168.50.1
+
+# --- Display -------------------------------------------------------------------------
+# Powers the MIPI-DSI PHY; the mipi_dsi component requires it.
+esp_ldo:
+  - channel: 3
+    voltage: 2.5V
+
+output:
+  - platform: ledc
+    id: backlight_output
+    pin: GPIO26
+    frequency: 100Hz
+    # The backlight transistor is driven the opposite way round on this board. GPIO33 is
+    # NOT a backlight enable here whatever the product wiki says. Waveshare's own
+    # docs/board.md records it as "Not connected (0R NC; do not configure GPIO33.)"
+    inverted: true
+    min_power: 0.0
+    max_power: 0.8
+
+light:
+  - platform: monochromatic
+    id: backlight
+    output: backlight_output
+    restore_mode: ALWAYS_ON
+    internal: true
+
+# Shared by the GT911 touchscreen controller (0x5D), the ES8311 playback codec (0x18),
+# and the
+# ES7210 microphone ADC (0x40). Also exposed on header P3 pins 3 and 5.
+i2c:
+  id: bus_a
+  sda: GPIO7
+  scl: GPIO8
+  scan: true
+  frequency: 400kHz
+
+# WAVESHARE-P4-86-PANEL is the ST7703 profile, VERIFIED on this unit by rendering the test
+# card. Waveshare ships this product with two different panel controllers; a board from the
+# JD9365 batch shows a lit but blank screen here and wants
+# WAVESHARE-ESP32-P4-WIFI6-TOUCH-LCD-4C instead. Both are 720x720.
+display:
+  - platform: mipi_dsi
+    id: main_display
+    model: WAVESHARE-P4-86-PANEL
+    reset_pin:
+      number: GPIO27
+      inverted: false
+    update_interval: never
+    auto_clear_enabled: false
+
+touchscreen:
+  - platform: gt911
+    id: main_touch
+    i2c_id: bus_a
+    display: main_display
+
+# --- Audio ---------------------------------------------------------------------------
+# Playback only. The ES7210 and the two onboard microphones are left unconfigured: sharing
+# a single I2S bus between capture and playback is a known upstream problem on the P4, and
+# nothing here needs a microphone.
+i2s_audio:
+  - id: i2s_out
+    i2s_mclk_pin: GPIO13
+    i2s_bclk_pin: GPIO12
+    i2s_lrclk_pin: GPIO10
+
+audio_dac:
+  - platform: es8311
+    id: es8311_dac
+    i2c_id: bus_a
+    address: 0x18
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    use_mclk: true
+    use_microphone: false
+
+speaker:
+  - platform: i2s_audio
+    id: toilet_speaker
+    i2s_audio_id: i2s_out
+    dac_type: external
+    i2s_dout_pin: GPIO9
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    channel: mono
+    audio_dac: es8311_dac
+    # The ES8311 and NS4150B pair pops whenever the I2S channel is set up, which ESPHome
+    # documents by name. Holding the channel open reduces that to the first playback after
+    # boot. Permitted because this bus carries only the speaker; costs ~5 kB of internal RAM.
+    keep_alive: true
+
+switch:
+  # The NS4150B amplifier, held ON for the whole session. Switching its shutdown pin around
+  # playback was tried and reverted: enabling or disabling a class-D amp ramps its output
+  # common mode, and that transient is an audible pop on every occupancy change. Muting
+  # upstream cannot suppress it, because the amp makes the noise itself. Playback is gated at
+  # the codec instead, see the theme_loop script. The cost is a faint idle hiss, which a
+  # loaded speaker largely absorbs.
+  - platform: gpio
+    id: speaker_amp
+    name: Speaker amplifier
+    pin: GPIO53
+    restore_mode: ALWAYS_ON
+
+  # The occupancy interface. Everything else only reflects this, so a real sensor can take
+  # over by driving this switch and nothing downstream needs to change.
+  - platform: template
+    id: occupancy_switch
+    name: Occupied
+    lambda: return id(occupied);
+    turn_on_action:
+      - lambda: id(occupied) = true;
+      - script.execute: refresh_status
+    turn_off_action:
+      - lambda: id(occupied) = false;
+      - script.execute: refresh_status
+
+# A 60.48 s loop of "Hedwig's Theme" on a synthesised celesta, with a string bed and a
+# plucked bass under the second and third pass. Not a recording: toilet_screen/make_music.py
+# builds it by additive synthesis from a note list, so no third-party sound recording is
+# redistributed here. The COMPOSITION is still John Williams, 2001, and in copyright -- see
+# that file's docstring, which is blunt about the fact that this is a worse licensing
+# position than the CC0 ambient track it replaced and is only defensible for a fixture in a
+# private house.
+#
+# Rendered directly at 16 kHz mono 16-bit, the speaker's own format, so ESPHome never
+# resamples at playback time. It is also EXACTLY periodic -- the hall reverb's tail is
+# wrapped back onto the head rather than faded out -- which is what lets theme_loop below
+# re-trigger it on a plain delay with no seam. Regenerate with
+# toilet_screen/make_music.sh.
+media_player:
+  - platform: speaker
+    id: toilet_media
+    name: Toilet speaker
+    announcement_pipeline:
+      speaker: toilet_speaker
+    volume_initial: 0.7
+    files:
+      - id: hedwig_theme
+        file: toilet_screen/hedwig-theme.flac
+
+# --- Drifting sparks ---------------------------------------------------------------------
+# 128 sprites: four shapes (a gold glint, a moon-silver star, an amber ember and a violet
+# wisp), two sizes, sixteen baked frames, generated by toilet_screen/make_sparkles.py. The
+# frames are baked rather than transformed at runtime because LVGL's PPA draw unit refuses
+# any image task that is rotated, scaled, or carries alpha, so runtime transforms land in the
+# software resampler. For the ember, which would look identical rotated, the sixteen frames
+# are a brightness pulse instead; the lambda below cannot tell the two apart. Regenerate:
+#   uv run --with 'pillow==11.1.0' python toilet_screen/make_sparkles.py
+image: !include toilet_screen/sparkles_images.yaml
+
+# --- Behaviour ---------------------------------------------------------------------------
+globals:
+  - id: occupied
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+script:
+  # Plays the theme for as long as the room is occupied. `mode: restart` so a quick
+  # vacant/occupied cycle cannot leave two loops running.
+  - id: theme_loop
+    mode: restart
+    then:
+      # Unmuting the codec is silent; enabling the amplifier is not. See the switch declaration.
+      - audio_dac.mute_off: es8311_dac
+      - while:
+          condition:
+            lambda: return id(occupied);
+          then:
+            - media_player.speaker.play_on_device_media_file:
+                media_file: hedwig_theme
+                announcement: true
+            # EXACTLY the clip length, printed by make_music.sh. Short by a hair and the
+            # next pass starts over the tail of this one; long by a hair and there is a
+            # silence at the loop point. The clip itself is periodic, so matching this
+            # makes the theme genuinely continuous rather than merely repeated.
+            - delay: 60480ms
+
+  - id: refresh_status
+    then:
+      - if:
+          condition:
+            lambda: return id(occupied);
+          then:
+            - lvgl.label.update:
+                id: status_label
+                text: OCCUPIED
+                text_color: 0xFFD27A
+            - lvgl.obj.update:
+                id: status_dot
+                bg_color: 0xFFD27A
+            # Lift the page to a warmer violet so the gold in the sparks has something to
+            # glow against; the vacant background is deliberately almost black.
+            - lvgl.obj.update:
+                id: main_page
+                bg_color: 0x140B22
+            - script.execute: theme_loop
+          else:
+            # Mute BEFORE stopping: the codec silences itself cleanly, whereas cutting the
+            # stream first leaves the tail of the buffer to end abruptly.
+            - audio_dac.mute_on: es8311_dac
+            - script.stop: theme_loop
+            - media_player.stop:
+                id: toilet_media
+            - lvgl.label.update:
+                id: status_label
+                text: VACANT
+                text_color: 0x9FB4E8
+            - lvgl.obj.update:
+                id: status_dot
+                bg_color: 0x1E1B3A
+            - lvgl.obj.update:
+                id: main_page
+                bg_color: 0x090615
+
+interval:
+  # Spark animation. Positions and frames go straight through the LVGL 9.6 C API rather than
+  # lvgl.image.update actions, because two dozen widgets per frame through the action
+  # machinery costs far more than the arithmetic. This interval is a frame CAP, not the frame
+  # rate: measured ~50 fps with these 24 sparks. Lowering the cap raises the measured rate by
+  # more than it should, because at a higher rate each spark moves fewer pixels per frame, so
+  # its dirty rectangle shrinks and every frame gets cheaper. Opaque widgets layered over the
+  # sparks cost frames for the same reason, so keep the UI on top of them sparse.
+  - interval: 8ms
+    then:
+      - lambda: |-
+          static const int N = 24;
+          static lv_obj_t *objs[N] = {
+              id(mote_0),  id(mote_1),  id(mote_2),  id(mote_3),
+              id(mote_4),  id(mote_5),  id(mote_6),  id(mote_7),
+              id(mote_8),  id(mote_9),  id(mote_10), id(mote_11),
+              id(mote_12), id(mote_13), id(mote_14), id(mote_15),
+              id(mote_16), id(mote_17), id(mote_18), id(mote_19),
+              id(mote_20), id(mote_21), id(mote_22), id(mote_23),
+          };
+          // GENERATED by make_sparkles.py: 8 kinds x 16
+          static const int KINDS = 8;
+          static const int FRAMES = 16;
+          static image::Image *const FRAMES_ALPHA[KINDS][FRAMES] = {
+              {id(spark_glint_34_00), id(spark_glint_34_01), id(spark_glint_34_02), id(spark_glint_34_03), id(spark_glint_34_04), id(spark_glint_34_05), id(spark_glint_34_06), id(spark_glint_34_07), id(spark_glint_34_08), id(spark_glint_34_09), id(spark_glint_34_10), id(spark_glint_34_11), id(spark_glint_34_12), id(spark_glint_34_13), id(spark_glint_34_14), id(spark_glint_34_15)},
+              {id(spark_glint_52_00), id(spark_glint_52_01), id(spark_glint_52_02), id(spark_glint_52_03), id(spark_glint_52_04), id(spark_glint_52_05), id(spark_glint_52_06), id(spark_glint_52_07), id(spark_glint_52_08), id(spark_glint_52_09), id(spark_glint_52_10), id(spark_glint_52_11), id(spark_glint_52_12), id(spark_glint_52_13), id(spark_glint_52_14), id(spark_glint_52_15)},
+              {id(spark_star_34_00), id(spark_star_34_01), id(spark_star_34_02), id(spark_star_34_03), id(spark_star_34_04), id(spark_star_34_05), id(spark_star_34_06), id(spark_star_34_07), id(spark_star_34_08), id(spark_star_34_09), id(spark_star_34_10), id(spark_star_34_11), id(spark_star_34_12), id(spark_star_34_13), id(spark_star_34_14), id(spark_star_34_15)},
+              {id(spark_star_52_00), id(spark_star_52_01), id(spark_star_52_02), id(spark_star_52_03), id(spark_star_52_04), id(spark_star_52_05), id(spark_star_52_06), id(spark_star_52_07), id(spark_star_52_08), id(spark_star_52_09), id(spark_star_52_10), id(spark_star_52_11), id(spark_star_52_12), id(spark_star_52_13), id(spark_star_52_14), id(spark_star_52_15)},
+              {id(spark_ember_34_00), id(spark_ember_34_01), id(spark_ember_34_02), id(spark_ember_34_03), id(spark_ember_34_04), id(spark_ember_34_05), id(spark_ember_34_06), id(spark_ember_34_07), id(spark_ember_34_08), id(spark_ember_34_09), id(spark_ember_34_10), id(spark_ember_34_11), id(spark_ember_34_12), id(spark_ember_34_13), id(spark_ember_34_14), id(spark_ember_34_15)},
+              {id(spark_ember_52_00), id(spark_ember_52_01), id(spark_ember_52_02), id(spark_ember_52_03), id(spark_ember_52_04), id(spark_ember_52_05), id(spark_ember_52_06), id(spark_ember_52_07), id(spark_ember_52_08), id(spark_ember_52_09), id(spark_ember_52_10), id(spark_ember_52_11), id(spark_ember_52_12), id(spark_ember_52_13), id(spark_ember_52_14), id(spark_ember_52_15)},
+              {id(spark_wisp_34_00), id(spark_wisp_34_01), id(spark_wisp_34_02), id(spark_wisp_34_03), id(spark_wisp_34_04), id(spark_wisp_34_05), id(spark_wisp_34_06), id(spark_wisp_34_07), id(spark_wisp_34_08), id(spark_wisp_34_09), id(spark_wisp_34_10), id(spark_wisp_34_11), id(spark_wisp_34_12), id(spark_wisp_34_13), id(spark_wisp_34_14), id(spark_wisp_34_15)},
+              {id(spark_wisp_52_00), id(spark_wisp_52_01), id(spark_wisp_52_02), id(spark_wisp_52_03), id(spark_wisp_52_04), id(spark_wisp_52_05), id(spark_wisp_52_06), id(spark_wisp_52_07), id(spark_wisp_52_08), id(spark_wisp_52_09), id(spark_wisp_52_10), id(spark_wisp_52_11), id(spark_wisp_52_12), id(spark_wisp_52_13), id(spark_wisp_52_14), id(spark_wisp_52_15)},
+          };
+          // `phase` is the horizontal sway, `twinkle` the frame cursor in 0.1 degree units.
+          // Keeping the cursor in the same units the leaves used for rotation means a glint
+          // or a star tumbles and an ember pulses off the identical arithmetic.
+          struct Mote {
+            float x, y, rise, sway, phase, phase_rate, twinkle, twinkle_rate;
+            int kind;
+          };
+          static Mote motes[N];
+          static bool showing = false;
+          static uint32_t last_us = 0, frames = 0, accum_us = 0;
+
+          auto frand = [](float lo, float hi) {
+            return lo + (hi - lo) * (float) (random_uint32() % 10000) / 10000.0f;
+          };
+
+          // `spread` seeds motes all over the screen, for the moment occupancy starts;
+          // otherwise a mote respawns just below the bottom edge. Sparks RISE, which is the
+          // whole reason the sign here is the opposite of the leaves', and they rise more
+          // slowly than the leaves fell: 30-85 px/s is a drift rather than a descent, which
+          // is also cheaper, because a mote that moves fewer pixels per frame dirties a
+          // smaller rectangle.
+          auto respawn = [&](int i, bool spread) {
+            motes[i].x = frand(-30.0f, 690.0f);
+            motes[i].y = spread ? frand(-40.0f, 740.0f) : frand(740.0f, 980.0f);
+            motes[i].rise = frand(30.0f, 85.0f);              // px/s, upward
+            motes[i].sway = frand(14.0f, 60.0f);              // px either side
+            motes[i].phase = frand(0.0f, 6.283f);
+            motes[i].phase_rate = frand(0.4f, 1.4f);          // rad/s
+            motes[i].twinkle = frand(0.0f, 3600.0f);          // 0.1 degree units
+            motes[i].twinkle_rate = frand(-1400.0f, 1400.0f); // 0.1 degree/s
+            motes[i].kind = random_uint32() % KINDS;          // shape and size in one
+          };
+
+          if (!id(occupied)) {
+            if (showing) {
+              for (int i = 0; i < N; i++)
+                lv_obj_add_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+              showing = false;
+            }
+            last_us = 0;
+            return;
+          }
+
+          if (!showing) {
+            for (int i = 0; i < N; i++) {
+              // FLOATING keeps a mote out of the parent's scrollable area. Without it a mote
+              // drifting past an edge grows the page and LVGL shows scrollbars.
+              lv_obj_add_flag(objs[i], LV_OBJ_FLAG_FLOATING);
+              respawn(i, true);
+              lv_obj_remove_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+            }
+            showing = true;
+          }
+
+          // Integrate against real elapsed time, so a dropped frame does not slow the drift;
+          // clamped so a long stall cannot teleport every mote off the top of the screen.
+          uint32_t now_us = micros();
+          float dt = 0.008f;
+          if (last_us != 0) {
+            uint32_t delta = now_us - last_us;
+            dt = delta / 1000000.0f;
+            if (dt > 0.1f)
+              dt = 0.1f;
+            accum_us += delta;
+            if (++frames >= 120) {
+              // Compiled out at the logger's INFO level. Raise the level to VERBOSE to get
+              // the frame rate back when tuning the mote count, which is the dominant cost.
+              ESP_LOGV("sparks", "%.1f fps (%.1f ms/frame over %u frames, %d motes)",
+                       1000000.0f * frames / accum_us, accum_us / 1000.0f / frames,
+                       frames, N);
+              frames = 0;
+              accum_us = 0;
+            }
+          }
+          last_us = now_us;
+
+          for (int i = 0; i < N; i++) {
+            Mote &mote = motes[i];
+            mote.y -= mote.rise * dt;
+            mote.phase += mote.phase_rate * dt;
+            mote.twinkle += mote.twinkle_rate * dt;
+            if (mote.y < -60.0f)
+              respawn(i, false);
+            lv_obj_set_pos(objs[i],
+                           (int32_t) (mote.x + mote.sway * sinf(mote.phase)),
+                           (int32_t) mote.y);
+            int32_t cursor = ((int32_t) mote.twinkle) % 3600;
+            if (cursor < 0)
+              cursor += 3600;
+            lv_image_set_src(objs[i],
+                             FRAMES_ALPHA[mote.kind][(cursor * FRAMES) / 3600]);
+          }
+
+lvgl:
+  displays:
+    - main_display
+  touchscreens:
+    - main_touch
+  bg_color: 0x090615
+  # A quarter turn anticlockwise. ESPHome's rotation angles are CLOCKWISE, so "left" is 270
+  # rather than 90; swap the two if the panel ends up a half turn out from what was wanted.
+  #
+  # This has to live here and not under `display:`. ESPHome rejects `rotation:` in a display
+  # that LVGL drives, by name: "use of 'rotation' in the display config is not compatible with
+  # LVGL, please set rotation in the LVGL config instead."
+  #
+  # It costs a per-flush rotate, which is affordable only because of the chip. The ST7703
+  # profile declares no MADCTL transforms and mipi_dsi reports has_hardware_rotation=False, so
+  # LVGL cannot push the turn into the panel and falls back to rotating in software. On the
+  # ESP32-P4 that fallback is handed to the PPA, the same fixed-function unit the pre-rotated
+  # sprites exist to keep fed, so the turn costs DMA bandwidth rather than CPU. Watch the frame
+  # rate at VERBOSE after changing this: if ppa_register_client ever fails, LVGL logs "software"
+  # instead of "software (PPA accelerated)" and silently moves the rotate onto the CPU.
+  #
+  # Nothing else in this config needed adjusting. The panel is square, so LVGL's coordinate
+  # space is still 720x720 and every widget position and the animation's screen bounds hold
+  # unchanged; input coordinates are transformed by LvglComponent::rotate_coordinates.
+  rotation: 270
+  # The default (0) renders straight into the MIPI-DSI framebuffer, which lives in PSRAM, so
+  # every alpha blend becomes a read-modify-write across the PSRAM bus; measured at roughly
+  # 100 CPU cycles per pixel. A partial buffer renders into cached internal RAM and copies
+  # out in bulk, which was worth 30-50% here. 25% of 720x720x2 is ~260 kB; half of the screen
+  # would not fit in internal RAM at all.
+  buffer_size: 25%
+  pages:
+    - id: main_page
+      # Nothing here scrolls. Without this a mote crossing an edge makes the page scrollable
+      # and LVGL draws the bars.
+      scrollbar_mode: "off"
+      scrollable: false
+      widgets:
+        # Declared first so they sit at the bottom of the z-order and drift behind the
+        # status text and the button. antialias is off: there is no runtime transform left
+        # for it to smooth, and it costs a bilinear filter per pixel. The `src` here only
+        # has to exist -- the animation lambda overwrites all 24 on the first frame of
+        # occupancy -- so these are spread across the four shapes purely so that a glance
+        # at the config says what is on the page.
+        - image: &mote
+            src: spark_glint_34_00
+            x: -80
+            y: -80
+            hidden: true
+            antialias: false
+            id: mote_0
+        - image: { <<: *mote, src: spark_star_34_00, id: mote_1 }
+        - image: { <<: *mote, src: spark_ember_34_00, id: mote_2 }
+        - image: { <<: *mote, src: spark_wisp_34_00, id: mote_3 }
+        - image: { <<: *mote, src: spark_glint_34_00, id: mote_4 }
+        - image: { <<: *mote, src: spark_star_34_00, id: mote_5 }
+        - image: { <<: *mote, src: spark_ember_34_00, id: mote_6 }
+        - image: { <<: *mote, src: spark_wisp_34_00, id: mote_7 }
+        - image: { <<: *mote, src: spark_glint_34_00, id: mote_8 }
+        - image: { <<: *mote, src: spark_star_34_00, id: mote_9 }
+        - image: { <<: *mote, src: spark_ember_34_00, id: mote_10 }
+        - image: { <<: *mote, src: spark_wisp_34_00, id: mote_11 }
+        - image: { <<: *mote, src: spark_glint_34_00, id: mote_12 }
+        - image: { <<: *mote, src: spark_star_34_00, id: mote_13 }
+        - image: { <<: *mote, src: spark_ember_34_00, id: mote_14 }
+        - image: { <<: *mote, src: spark_wisp_34_00, id: mote_15 }
+        - image: { <<: *mote, src: spark_glint_34_00, id: mote_16 }
+        - image: { <<: *mote, src: spark_star_34_00, id: mote_17 }
+        - image: { <<: *mote, src: spark_ember_34_00, id: mote_18 }
+        - image: { <<: *mote, src: spark_wisp_34_00, id: mote_19 }
+        - image: { <<: *mote, src: spark_glint_34_00, id: mote_20 }
+        - image: { <<: *mote, src: spark_star_34_00, id: mote_21 }
+        - image: { <<: *mote, src: spark_ember_34_00, id: mote_22 }
+        - image: { <<: *mote, src: spark_wisp_34_00, id: mote_23 }
+
+        - obj:
+            id: status_dot
+            align: TOP_MID
+            y: 90
+            width: 180
+            height: 180
+            radius: 90
+            bg_color: 0x1E1B3A
+            border_width: 0
+
+        - label:
+            id: status_label
+            align: CENTER
+            y: -40
+            text: VACANT
+            text_font: montserrat_48
+            text_color: 0x9FB4E8
+
+        # Until a real occupancy sensor is wired to header P3, this button and the `Occupied`
+        # switch in Home Assistant are the only ways to set the state.
+        - button:
+            id: occupancy_button
+            align: CENTER
+            y: 120
+            width: 440
+            height: 110
+            radius: 20
+            bg_color: 0x241A42
+            widgets:
+              - label:
+                  align: CENTER
+                  text: TOGGLE OCCUPANCY
+                  text_font: montserrat_24
+                  text_color: 0xE8E2FF
+            on_click:
+              - lambda: id(occupied) = !id(occupied);
+              - script.execute: refresh_status
