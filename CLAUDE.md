@@ -297,3 +297,9 @@ bin/openbao-plugin-pin                # write the pins into both values files (n
 SELF_UPGRADE_DRY_RUN=1 moon run release:self_upgrade   # commit locally, never push or call gh
 printf 'feat(x): y' | bin/commitlint  # the same rules CI applies to a PR title
 ```
+
+<!-- ADR-KIT CLAUDE START -->
+## ADR Kit
+
+Read `.adr-kit/ADR-guide.md` before architectural changes. Architecture decisions live in `docs/adr/`. Use `/adr-kit:context` before implementation, `/adr-kit:adr` for new decisions, and `/adr-kit:judge` before commit.
+<!-- ADR-KIT CLAUDE END -->

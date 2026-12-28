@@ -148,3 +148,5 @@ node_modules/
 # moon
 .moon/cache
 .moon/docker
+# adr-kit: machine-local instruction backups (verbatim copies of CLAUDE.md et al)
+.adr-kit/backups/

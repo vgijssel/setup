@@ -18,6 +18,7 @@ packages:
       - orbstack
       - iterm2
       - ghostty
+      - rex-app
       - visual-studio-code
       - font-fira-code-nerd-font
       - alfred
