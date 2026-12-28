@@ -47,7 +47,7 @@ jobs:
   # bump from its type. A malformed or unrecognised type therefore silently ships nothing, which
   # is why this is a required check and not a review habit.
   #
-  # Trunk's `commitlint` action covers the local commit-msg hook. Both read the same
+  # libs/lint/git-hooks/commit-msg covers the local half. Both read the same
   # commitlint.config.js, so the two halves cannot drift.
   commit_convention:
     name: Commit Convention

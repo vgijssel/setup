@@ -1,0 +1,102 @@
+$schema: ./.moon/cache/schemas/project.json
+
+# The root-level project. It exists to lint the files that belong to no other project: bin/,
+# .github/, .claude/, openspec/, docs/ and the repository's own configuration. Every other file
+# is linted by the project that owns it: inside a moon task bin/lint skips files under a nested
+# project, and these inputs exclude the project directories so an edit in apps/ leaves the root
+# cache alone. The global tasks are not inherited because their `**/*` inputs would cover the
+# whole repository.
+layer: configuration
+
+workspace:
+  inheritedTasks:
+    include: []
+
+fileGroups:
+  outside_projects:
+    - "**/*"
+    - "!apps/**"
+    - "!libs/**"
+    - "!third_party/**"
+    - "!.devcontainer/**"
+    # libs/lint is excluded above as a project, but every root task runs it.
+    - libs/lint/lint.py
+    - libs/lint/config.toml
+
+tasks:
+  lint_actionlint:
+    command: bin/lint check actionlint
+    inputs:
+      - .github/workflows/*
+      - bin/actionlint
+      - bin/.actionlint-*
+      - "@group(lint_helper)"
+    options: &options
+      cache: true
+      outputStyle: buffer-only-failure
+
+  lint_black:
+    command: bin/lint check black
+    inputs: &inputs
+      - "@group(outside_projects)"
+    options: *options
+
+  lint_buildifier:
+    command: bin/lint check buildifier
+    inputs: *inputs
+    options: *options
+
+  lint_isort:
+    command: bin/lint check isort
+    inputs: *inputs
+    options: *options
+
+  lint_prettier:
+    command: bin/lint check prettier
+    deps:
+      - prettier:build
+    inputs: *inputs
+    options: *options
+
+  lint_renovate:
+    command: bin/lint check renovate
+    deps:
+      - renovate:build
+    # renovate:build is rebuilt on every run (see its moon.yml), so these inputs stay narrow.
+    inputs:
+      - renovate.json
+      - "@group(lint_helper)"
+    options: *options
+
+  lint_ruff:
+    command: bin/lint check ruff
+    inputs: *inputs
+    options: *options
+
+  lint_shellcheck:
+    command: bin/lint check shellcheck
+    inputs: *inputs
+    options: *options
+
+  lint_taplo:
+    command: bin/lint check taplo
+    inputs: *inputs
+    options: *options
+
+  lint_vale:
+    command: bin/lint check vale
+    inputs: *inputs
+    options:
+      <<: *options
+      cache: false
+
+  lint_yamllint:
+    command: bin/lint check yamllint
+    inputs: *inputs
+    options: *options
+
+  format:
+    command: bin/lint fix
+    deps:
+      - prettier:build
+    local: true

@@ -66,8 +66,8 @@ echo "  - moon ci --affected         - Run affected tasks in CI mode"
 echo ""
 
 echo -e "${YELLOW}Code Quality:${NC}"
-echo "  - trunk fmt                  - Format code using Trunk"
-echo "  - trunk check                - Run all linters and checks"
+echo "  - moon run :format           - Format code (bin/lint fix)"
+echo "  - bin/lint check <tool>      - Run one linter; bin/lint tools lists them"
 echo ""
 
 # Show tips

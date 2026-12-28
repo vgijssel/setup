@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Entry point for libs/lint. See `bin/lint --help`.
+set -euo pipefail
+
+LOCAL_SETUP_DIR="$(realpath "$(dirname "$(realpath "$0")")/.." || true)"
+
+exec "${LOCAL_SETUP_DIR}/bin/python3" "${LOCAL_SETUP_DIR}/libs/lint/lint.py" "$@"

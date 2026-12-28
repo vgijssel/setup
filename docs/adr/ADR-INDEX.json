@@ -1,6 +1,67 @@
 {
   "$schema": "../../schemas/adr-index.schema.json",
   "schema_version": 2,
-  "adrs": [],
+  "adrs": [
+    {
+      "id": "ADR-001",
+      "title": "Replace Trunk with moon-native linting",
+      "path": "ADR-001-replace-trunk-with-moon-native-linting.md",
+      "format": "madr",
+      "status": "Proposed",
+      "date": "2026-12-28",
+      "decision_summary": "Chosen option: moon-native linting, because it puts linting into the system that already owns build, test, caching an...",
+      "topics": [
+        "ci",
+        "formatting",
+        "git hooks",
+        "linting"
+      ],
+      "aliases": [
+        "moon lint tasks",
+        "trunk removal"
+      ],
+      "components": [
+        "bin/lint",
+        "libs/lint",
+        "lint tasks"
+      ],
+      "symbols": [],
+      "context_scope": "selective",
+      "decision_contract": {
+        "must": [
+          "Define each linter as one inherited task in .moon/tasks/tasks.yml, and run it through bin/lint.",
+          "Pin every linter version in bin/, a uv lockfile or a pnpm lockfile.",
+          "Keep tool configs at the repository root.",
+          "Keep git hooks as tracked scripts in libs/lint/git-hooks, selected by core.hooksPath in .envrc.",
+          "Keep Vale reporting only findings on added lines unless LINTALL=1 is set."
+        ],
+        "must_not": [
+          "Reintroduce Trunk, trunk check, trunk fmt, or a .trunk/ directory.",
+          "Use Moon's vcs.hooks or syncHooks while Moon 1.41 fails in git worktrees.",
+          "Add a repo-wide lint project with / inputs.",
+          "Run unpinned linters through npx or uvx."
+        ],
+        "exceptions": [
+          "None."
+        ],
+        "verification": [
+          ".moon/tasks/tasks.yml and the root moon.yml define the lint tasks.",
+          "libs/lint/config.toml holds the exclusions.",
+          ".github/workflows/test.yaml runs moon ci and has no Trunk job."
+        ]
+      },
+      "scope": {
+        "path_globs": []
+      },
+      "metadata": {
+        "binding": false,
+        "gate": null,
+        "documents_shipped": false,
+        "verified_in": [],
+        "supersedes": [],
+        "superseded_by": null
+      }
+    }
+  ],
   "relationships": []
 }

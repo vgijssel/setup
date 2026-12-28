@@ -6,4 +6,4 @@ One row per Architecture Decision Record. Scope is the Enforcement `path_glob` s
 
 | ADR | Status | Scope | Decision |
 | --- | --- | --- | --- |
-| _(none)_ | | | |
+| ADR-001 | Proposed | - | Chosen option: moon-native linting, because it puts linting into the system that already owns build, test, caching an... |

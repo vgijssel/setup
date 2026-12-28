@@ -7,7 +7,7 @@
 // renovate `semanticCommitType` override in renovate.json.
 //
 // WHERE IT RUNS, AND WHY BOTH PLACES:
-//   - locally, via Trunk's `commitlint` action (a commit-msg hook) — see .trunk/trunk.yaml
+//   - locally, via the commit-msg hook in libs/lint/git-hooks
 //   - in CI, against the PULL REQUEST TITLE — see .github/workflows/test.yaml
 //
 // The CI half is the one that matters for correctness. This repository allows squash merges ONLY

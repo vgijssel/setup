@@ -41,28 +41,50 @@ moon ci <base> <head>         # Run affected tasks in CI mode
 
 ## Code Quality Standards
 
-- **Formatting & Linting**: Use `trunk fmt` and `trunk check` before committing
+- **Formatting & Linting**: Use `moon run :format` and the `lint_*` tasks before committing (see Linting)
 - **Testing**: All projects include tests for TDD and AI performance
 - **Environment Setup**: Use `direnv allow` to setup binary dependencies
 - **Platform Detection**: Use `IS_MACOS` and `IS_LINUX` environment variables
 
-### Prose linting
+### Linting
 
-Trunk runs Vale 3.13.0 with Google 0.6.3 at warning and error levels. The existing
-`trunk_check` pull request job and local hooks use the same configuration. Trunk
-installs Vale and the pinned comment parser; its `prepare_run` step runs `vale sync`
-before checking prose. No global Vale installation or populated style cache is needed.
-To initialize dependencies explicitly, or refresh styles after changing the package pin:
+Moon runs every linter; there is no Trunk. Each project inherits one task per tool from
+`.moon/tasks/tasks.yml`: `lint_black`, `lint_buildifier`, `lint_isort`, `lint_prettier`,
+`lint_ruff`, `lint_shellcheck`, `lint_taplo`, `lint_vale` and `lint_yamllint`. The root project
+(`moon.yml`) runs the same tasks, plus `lint_actionlint` and `lint_renovate`, over the files that
+belong to no project: `bin/`, `.github/`, `.claude/`, `openspec/`, `docs/` and root files. CI
+runs them through `moon ci` like any other task, so only affected projects are linted.
+
+Every task calls `bin/lint` (`libs/lint/lint.py`), which selects the project's files for the
+tool, skips files owned by a nested project, applies `libs/lint/config.toml`, and exits 0 when a
+project has nothing to check. Tool configuration stays in each tool's own file at the root
+(`.yamllint.yaml`, `.shellcheckrc`, `ruff.toml`, `.isort.cfg`, `.prettierrc`, `.prettierignore`,
+`.vale.ini`). `libs/lint/config.toml` holds only path exclusions. `bin/` pins every tool.
+Hermit packages provide actionlint, buildifier, ruff, shellcheck, taplo, and vale.
+`third_party/python-lint` (uv) sits behind `bin/black`, `bin/isort`, and `bin/yamllint`, and pnpm
+tool projects sit behind `bin/prettier` and `bin/renovate-config-validator`.
 
 ```bash
-direnv allow
-bin/trunk tools install vale prose-parser
-bin/trunk exec -- vale --config .vale.ini --no-global sync
-moon run prose-lint:test
-trunk fmt
-trunk check
-trunk check --all --filter=vale --no-fix --show-existing
+moon run :format                     # apply every formatter to every project (local only)
+bin/lint fix path/to/file            # format specific files
+moon run <project>:lint_yamllint     # one tool, one project
+bin/lint check shellcheck bin        # one tool over explicit paths, outside moon
+LINT_ALL=1 bin/lint check vale docs  # include the existing prose backlog
+moon run lint:test prose-lint:test   # bats suites for bin/lint and the prose adapter
 ```
+
+Git hooks live in `libs/lint/git-hooks`, and `.envrc` sets `core.hooksPath` to that relative path,
+so every worktree uses its own copy. pre-commit formats the staged files and restages them, but
+stops on a file that also has unstaged changes; it then runs the adr-kit judge through
+`bin/adr-kit-pre-commit`, which is copied verbatim and excluded from every linter. commit-msg runs `bin/commitlint`. pre-push runs the
+affected `lint_*` tasks against main. moon's own `vcs.hooks` is unused because moon 1.41 cannot
+sync hooks in a git worktree.
+
+### Prose linting
+
+`lint_vale` runs Vale 3.13.0 with Google 0.6.3 at warning and error levels. `bin/lint` runs
+`vale sync` whenever the `Packages` line in `.vale.ini` changes, so no global Vale installation
+or populated style cache is needed.
 
 Coverage:
 
@@ -87,20 +109,22 @@ The adapter checks static comments, not prose produced by template evaluation, e
 scripts, or scalar values. It parses masked templates without validating rendered YAML;
 unclosed template expressions or comments produce an error. Python parser support is
 limited to the grammar bundled with the pinned Vale version. Bats fixtures exercise all
-three comment formats through Trunk, including the PiKVM deployment and Envoy template.
+three comment formats through `bin/lint`, including the PiKVM deployment and Envoy template.
 
-Existing all-linter exclusions remain in force. Vale also excludes `specs/`, `third_party/`,
-downloaded `.vale/` styles, regression fixtures, dependency directories (`node_modules/`,
-`vendor/`, `vendored/`, `charts/`, `.venv/`, `venv/`), build output (`dist/`, `build/`), and
-generated Python protobuf files. Generated assistant instructions in
-`.claude/commands/opsx/`, `.claude/commands/speckit.*.md`, and
-`.claude/skills/openspec-*/` are excluded; OpenSpec specifications are not.
+The global exclusions in `libs/lint/config.toml` apply to every tool. Vale also excludes `specs/`,
+`third_party/`, downloaded `.vale/` styles, regression fixtures, dependency directories
+(`node_modules/`, `vendor/`, `vendored/`, `charts/`, `.venv/`, `venv/`), build output (`dist/`,
+`build/`), generated Python protobuf files, generated changelogs, and adr-kit's generated index
+files. Generated assistant instructions in `.claude/commands/opsx/`, `.claude/commands/speckit.*.md`,
+and `.claude/skills/openspec-*/` are excluded; OpenSpec specifications are not.
 `openspec/config.yaml` is outside the YAML scope.
-Use Trunk rather than a recursive direct Vale invocation to retain these path exclusions.
-Existing findings remain a backlog; normal `trunk check` enforces new issues without a
-repository-wide cleanup. Google spelling is off; no dictionary is configured.
-The `Packages` and `BasedOnStyles` settings in `.vale.ini` support a later, separately
-pinned ai-tells rollout. ai-tells is not enabled now.
+Use `bin/lint` rather than a recursive direct Vale invocation to retain these path exclusions.
+
+Existing findings, about 3,600, remain a backlog. `lint_vale` reports only findings on lines
+the change adds against its merge base with `origin/main` (or `LINT_BASE`), so it is never
+cached; the other tools have no backlog and report every finding. Google spelling is off; no
+dictionary is configured. The `Packages` and `BasedOnStyles` settings in `.vale.ini` support a
+later, separately pinned ai-tells rollout. ai-tells is not enabled now.
 
 ## File Creation Policy
 
@@ -114,7 +138,7 @@ pinned ai-tells rollout. ai-tells is not enabled now.
 - **Build**: Moon monorepo orchestration (https://moonrepo.dev)
 - **Infrastructure**: Talos Linux, Kubernetes
 - **Automation**: Home Assistant, ESPHome, pyinfra
-- **Quality**: Trunk CLI with black, ruff, shellcheck, yamllint
+- **Quality**: moon `lint_*` tasks via `bin/lint`: black, isort, ruff, shellcheck, yamllint, prettier, taplo, buildifier, vale, actionlint, renovate
 
 ## Moon Concepts
 
@@ -197,7 +221,7 @@ Version decisions are **derived** from conventional-commit types, so a wrongly-t
 not merely read badly — it silently ships nothing. `commitlint.config.js` is therefore enforced
 twice, and the split is not redundancy:
 
-- **locally**, by Trunk's `commitlint` action (a commit-msg hook), on each commit as it is written
+- **locally**, by the `commit-msg` hook in `libs/lint/git-hooks`, on each commit as it is written
 - **in CI**, by the `Commit Convention` job, on the **pull request title**
 
 The CI half is the one that matters. This repo allows **squash merges only** and

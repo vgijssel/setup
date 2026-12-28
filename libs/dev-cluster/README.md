@@ -233,10 +233,10 @@ pytest tests/integration
 
 ```bash
 # Format code
-trunk fmt
+moon run dev-cluster:format
 
 # Run linters
-trunk check
+moon run dev-cluster:lint_ruff dev-cluster:lint_black dev-cluster:lint_yamllint
 ```
 
 ## License

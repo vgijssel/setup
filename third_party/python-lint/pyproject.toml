@@ -1,0 +1,15 @@
+[project]
+name = "python-lint"
+version = "0.0.0"
+description = "Pinned Python linters and formatters used by bin/lint"
+requires-python = "==3.12.*"
+dependencies = [
+  "black==26.1.0",
+  "isort==7.0.0",
+  "yamllint==1.38.0",
+  "tree-sitter==0.25.2",
+  "tree-sitter-yaml==0.7.2",
+]
+
+[tool.uv]
+package = false

@@ -242,14 +242,14 @@ public IPs resolve directly so Let's Encrypt DNS-01 can validate the private nam
 - **Kubernetes naming rule does not apply** (no k8s here); follow Flatcar/systemd unit
   naming (`<service>.service`, `<mountpoint>.mount`).
 - **Platform detection:** N/A at runtime (Linux VM only); host scripts target Flatcar.
-- Run `trunk fmt` / `trunk check` (and `tofu fmt`) before committing.
+- Run `moon run network-controllers-prod:format` and its `lint_*` tasks (and `tofu fmt`) before committing.
 
 ---
 
 ## 6. Testing Strategy
 
 - **Static:** `tofu validate` + `tofu fmt -check`; `butane --strict` to compile/validate
-  Ignition; `trunk check`.
+  Ignition; the `lint_*` tasks.
 - **Provision test:** `apply` into nbg1 from a clean state; confirm server + volume +
   firewall created and Ignition applied (check `/var/log` and `systemctl` status).
 - **Service health:** all four units active (`omada-controller`, `unifi-os-server`,

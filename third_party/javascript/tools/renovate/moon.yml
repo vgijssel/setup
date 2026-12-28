@@ -1,0 +1,14 @@
+layer: library
+tags:
+  - javascript
+  - npm
+  - pnpm-tool
+
+# Provides renovate-config-validator for the root project's lint_renovate task.
+tasks:
+  build:
+    options:
+      # Same constraint as commitlint: the deployed tree is too large for bazel-remote and B2.
+      # Unlike commitlint it must still run in CI, because root:lint_renovate depends on it, so
+      # it is rebuilt rather than cached. lint_renovate's narrow inputs keep that rare.
+      cache: false

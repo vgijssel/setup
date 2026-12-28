@@ -11,7 +11,7 @@ After implementing the prompt, follow these steps:
 1. Check the current branch using `git branch --show-current`
    - If on main branch: Create a new git branch for the change using a descriptive name based on the work done
 2. Run validation commands:
-   - Run `trunk check` to verify code quality standards
+   - Run `moon run :format` and the affected `lint_*` tasks (`libs/lint/git-hooks/pre-push`) to verify code quality standards
    - If either command fails, fix the issues before proceeding
 3. Commit all changes with an appropriate commit message
 4. Push the branch to the remote repository

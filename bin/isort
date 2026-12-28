@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Runs the pinned isort from third_party/python-lint.
+set -euo pipefail
+
+LOCAL_SETUP_DIR="$(realpath "$(dirname "$(realpath "$0")")/.." || true)"
+
+exec "${LOCAL_SETUP_DIR}/bin/uv" run --quiet --frozen --project "${LOCAL_SETUP_DIR}/third_party/python-lint" isort "$@"
