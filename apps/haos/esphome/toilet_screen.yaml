@@ -136,6 +136,141 @@ esp32_ble_tracker:
                      x.address_str().c_str(), x.get_rssi(), x.get_name().c_str(),
                      shelly_id ? "0BA9" : "-", shelly_oui ? "AC:EB:E6" : "-");
 
+# --- Dimmer over Bluetooth (pairing experiment for #1152) -----------------------------------
+# Shelly RPC over GATT, as aioshelly's rpc_device/blerpc.py speaks it: write the request
+# length (uint32, big-endian) to TX control, write the JSON request to Data, then poll RX
+# control until it holds the response length and read the response from Data. Firmware 2.x
+# accepts RPC over Bluetooth only from a BONDED client once the device is provisioned (this
+# one is), so the client pairs as soon as it connects, with Just Works pairing since `io_capability`
+# defaults to `none`. The dimmer must have "Bluetooth device control" (`ble.rpc.enable`) on.
+#
+# Driven by hand from HA for now: connect, then "Dimmer RPC: device info" (allowed without
+# the device password over HTTP, so it shows whether the transport works) and "Dimmer RPC:
+# toggle light" (which shows whether a bonded Bluetooth client still needs the password).
+ble_client:
+  - id: toilet_dimmer
+    mac_address: AC:EB:E6:FC:A3:26
+    auto_connect: false
+    on_connect:
+      - lambda: |-
+          ESP_LOGI("dimmer_ble", "Connected; requesting pairing (already bonded: %s)",
+                   id(toilet_dimmer)->is_paired() ? "yes" : "no");
+          esp_err_t err = id(toilet_dimmer)->pair();
+          if (err != ESP_OK)
+            ESP_LOGW("dimmer_ble", "pair() failed: %s", esp_err_to_name(err));
+    on_disconnect:
+      - logger.log:
+          tag: dimmer_ble
+          format: Disconnected
+
+sensor:
+  - platform: template
+    name: BLE advertisements seen
+    lambda: return id(ble_adverts_seen);
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: 30s
+
+  # RX control: the length of the response waiting in Data, 0 while the dimmer prepares it.
+  - platform: ble_client
+    id: dimmer_rx_len
+    ble_client_id: toilet_dimmer
+    internal: true
+    type: characteristic
+    service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+    characteristic_uuid: 5f6d4f53-5f52-5043-5f72-785f63746c5f
+    update_interval: never
+    lambda: |-
+      if (x.size() < 4)
+        return NAN;
+      return (float) (((uint32_t) x[0] << 24) | ((uint32_t) x[1] << 16) |
+                      ((uint32_t) x[2] << 8) | (uint32_t) x[3]);
+    on_value:
+      - lambda: |-
+          ESP_LOGD("dimmer_ble", "RX control: response of %.0f bytes waiting", x);
+      - if:
+          condition:
+            lambda: return x > 0;
+          then:
+            - lambda: |-
+                id(dimmer_rx_expected) = (uint32_t) x;
+                id(dimmer_rx_buf).clear();
+                id(dimmer_rx_reads) = 0;
+            - component.update: dimmer_rpc_response
+          else:
+            # aioshelly polls every 100 ms for up to 5 s; 200 ms x 15 is the same budget.
+            - if:
+                condition:
+                  lambda: return id(dimmer_rx_polls) < 15;
+                then:
+                  - lambda: id(dimmer_rx_polls) += 1;
+                  - delay: 200ms
+                  - component.update: dimmer_rx_len
+                else:
+                  - logger.log:
+                      level: WARN
+                      tag: dimmer_ble
+                      format: No response after 3 s
+
+text_sensor:
+  # Data: the JSON response, one MTU-sized chunk per read (244 bytes at the MTU of 247 this
+  # pair negotiates). A response is read until RX control's length has arrived. Anything
+  # left unread stays queued on the dimmer, and every later RPC then reads back that same
+  # stale response instead of its own, which is how the first test failed.
+  - platform: ble_client
+    id: dimmer_rpc_response
+    ble_client_id: toilet_dimmer
+    internal: true
+    service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+    characteristic_uuid: 5f6d4f53-5f52-5043-5f64-6174615f5f5f
+    update_interval: never
+    on_value:
+      - lambda: |-
+          if (id(dimmer_rx_expected) == 0)
+            return;  // the read ESPHome makes right after discovery, with nothing pending
+          id(dimmer_rx_buf) += x;
+          id(dimmer_rx_reads) += 1;
+          auto &buf = id(dimmer_rx_buf);
+          const uint32_t want = id(dimmer_rx_expected);
+          if (buf.size() < want && !x.empty() && id(dimmer_rx_reads) < 16) {
+            id(dimmer_rpc_response).update();  // next chunk
+            return;
+          }
+          if (buf.size() < want)
+            ESP_LOGW("dimmer_ble", "Response short: %u of %u bytes after %u reads",
+                     (unsigned) buf.size(), (unsigned) want, (unsigned) id(dimmer_rx_reads));
+          ESP_LOGI("dimmer_ble", "RPC response (%u bytes, %u reads): %s", (unsigned) buf.size(),
+                   (unsigned) id(dimmer_rx_reads), buf.c_str());
+          id(dimmer_rx_expected) = 0;
+
+button:
+  - platform: template
+    name: "Dimmer BLE: connect"
+    on_press:
+      - ble_client.connect: toilet_dimmer
+  - platform: template
+    name: "Dimmer BLE: disconnect"
+    on_press:
+      - ble_client.disconnect: toilet_dimmer
+  # Drops the stored pairing keys on THIS side only; the dimmer keeps its own bond entry.
+  - platform: template
+    name: "Dimmer BLE: forget pairing"
+    on_press:
+      - ble_client.remove_bond:
+          id: toilet_dimmer
+  - platform: template
+    name: "Dimmer RPC: device info"
+    on_press:
+      - script.execute:
+          id: dimmer_rpc
+          request: '{"id":1,"src":"toilet-screen","method":"Shelly.GetDeviceInfo"}'
+  - platform: template
+    name: "Dimmer RPC: toggle light"
+    on_press:
+      - script.execute:
+          id: dimmer_rpc
+          request: '{"id":2,"src":"toilet-screen","method":"Light.Toggle","params":{"id":0}}'
+
 # The co-processor's firmware, bundled into this image so the panel can flash its own C6.
 # The stock image Waveshare shipped answers Wi-Fi RPCs but times out on the system ones
 # ("Co-processor not responding" from esp32_ble, after the full 5 s RPC timeout), so it has
@@ -355,20 +490,70 @@ globals:
     restore_value: true
     initial_value: "0"
 
+  # The response being reassembled from Data reads, and the length RX control announced.
+  - id: dimmer_rx_buf
+    type: std::string
+    restore_value: false
+  - id: dimmer_rx_expected
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: dimmer_rx_reads
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
+
+  # RX control polls for the RPC in flight. See the dimmer_rx_len sensor.
+  - id: dimmer_rx_polls
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
+
   - id: ble_adverts_seen
     type: uint32_t
     restore_value: false
     initial_value: "0"
 
-sensor:
-  - platform: template
-    name: BLE advertisements seen
-    lambda: return id(ble_adverts_seen);
-    accuracy_decimals: 0
-    state_class: total_increasing
-    update_interval: 30s
-
 script:
+  # One Shelly RPC over Bluetooth. Write the length to TX control and the request to Data,
+  # then poll RX control. This uses ble_write, not a lambda on get_characteristic(), because
+  # ESPHome frees its service cache once discovery completes, so a later lookup always
+  # returns nullptr, while ble_write resolves its handle at discovery. It also picks the
+  # write type the characteristic allows and waits for each write to be acknowledged.
+  - id: dimmer_rpc
+    mode: single
+    parameters:
+      request: string
+    then:
+      - lambda: id(dimmer_rx_polls) = 0;
+      - if:
+          condition:
+            lambda: return id(toilet_dimmer)->connected();
+          then:
+            - ble_client.ble_write:
+                id: toilet_dimmer
+                service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+                characteristic_uuid: 5f6d4f53-5f52-5043-5f74-785f63746c5f
+                value: !lambda |-
+                  const uint32_t n = request.size();
+                  return std::vector<uint8_t>{(uint8_t) (n >> 24), (uint8_t) (n >> 16),
+                                              (uint8_t) (n >> 8), (uint8_t) n};
+            - ble_client.ble_write:
+                id: toilet_dimmer
+                service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+                characteristic_uuid: 5f6d4f53-5f52-5043-5f64-6174615f5f5f
+                value: !lambda return std::vector<uint8_t>(request.begin(), request.end());
+            - lambda: |-
+                ESP_LOGI("dimmer_ble", "Sent %u bytes (paired: %s): %s", (unsigned) request.size(),
+                         id(toilet_dimmer)->is_paired() ? "yes" : "no", request.c_str());
+            - delay: 300ms
+            - component.update: dimmer_rx_len
+          else:
+            - logger.log:
+                level: WARN
+                tag: dimmer_ble
+                format: "Not connected; press 'Dimmer BLE: connect' first"
+
   # Plays the theme for as long as the room is occupied. `mode: restart` so a quick
   # vacant/occupied cycle cannot leave two loops running.
   - id: theme_loop
