@@ -46,20 +46,9 @@ psram:
 
 logger:
   # The onboard CH343 USB-UART bridge is wired to UART0, so this is what `esphome logs`
-  # reads over the USB-C port.
+  # reads over the USB-C port. Level is INFO (from .base.yaml); the BLE RPC path logs at
+  # DEBUG, so a normal occupancy change is silent and only failures show.
   hardware_uart: UART0
-  # TEMPORARY, for the Bluetooth bring-up below (#1152). esp32_ble reports the
-  # co-processor's firmware version at DEBUG, which the base INFO level compiles out. The
-  # chattiest tags are held at INFO so the log stays readable. Drop back to the base level
-  # once hosted BLE is confirmed.
-  level: DEBUG
-  logs:
-    sensor: INFO
-    text_sensor: INFO
-    debug: INFO
-    switch: INFO
-    lvgl: INFO
-    esp32_ble_tracker: INFO
 
 # --- Network -------------------------------------------------------------------------
 # Wi-Fi is provided by an onboard ESP32-C6 reached over 4-bit SDIO. ESPHome pins the host
@@ -80,65 +69,28 @@ esp32_hosted:
   d2_pin: GPIO16
   d3_pin: GPIO17
 
-# --- Bluetooth (bring-up for #1152) -------------------------------------------------------
+# --- Bluetooth (#1152) --------------------------------------------------------------------
 # The P4 has no radio, so this runs the Bluedroid host stack here and the BLE controller on
 # the C6, over the same SDIO link as Wi-Fi. ESPHome wires that up by itself whenever
 # `esp32_hosted` is present. It only works if the C6 image has BT compiled in, which the
 # stock Waveshare image does not: on that image, BLE setup times out waiting for the C6 to
-# report its version. The `update:` entity further down replaces it with ESPHome's own image, and on
-# that one BLE comes up and hears roughly 60 advertisements a second.
-#
-# ACTIVE scanning: a passive scan never sees scan responses, and with passive scanning the
-# first test heard 568 advertisements in 9 s but no Shelly at all. Active scanning sends a
-# scan request to each advertiser, which is the only thing this transmits. The C6
-# time-slices one antenna between Wi-Fi and BLE, so the window is kept at a tenth of the
-# interval to leave Wi-Fi the rest.
+# report its version. The `update:` entity further down replaces it with ESPHome's own image,
+# and on that one BLE comes up and the dimmer is reachable.
 esp32_ble:
   id: ble
-  # Starts at boot. It was briefly off, so that a failed bring-up could be watched over an
-  # API log session: setup runs before Wi-Fi is up, so the line naming WHICH step failed is
-  # otherwise only on the USB serial log. If BLE ever stops coming up, set this false again
-  # and add a template button running `ble.enable:`, then press it with `esphome logs`
-  # attached to see which step fails.
+  # The stack comes up at boot (the default), so ble_client below connects to the dimmer on
+  # its own with no button press.
   enable_on_boot: true
 
 esp32_ble_tracker:
+  # Only here so ble_client has a scanner to connect through. Passive is enough to spot the
+  # dimmer's advertisement and open a connection, and the short window leaves the C6's shared
+  # antenna mostly to Wi-Fi.
   scan_parameters:
-    active: true
+    active: false
     interval: 320ms
     window: 32ms
     continuous: true
-  # Matched two ways, because it is not yet known how the Gen4 dimmer advertises:
-  #  - 0x0BA9, Allterco (Shelly)'s Bluetooth SIG company id, in the advertisement or in the
-  #    scan response;
-  #  - the AC:EB:E6 OUI of the dimmer's Wi-Fi MAC (ac:eb:e6:fc:a3:24), which also catches an
-  #    advertisement that carries no manufacturer data at all.
-  # MEASURED 2026-12-28 with active scanning: the toilet dimmer advertises as
-  # AC:EB:E6:FC:A3:26 (Wi-Fi MAC + 2), name 'ShellyDimmerG4-ACEBE6FCA324', company id 0x0BA9,
-  # at -54 dBm from the panel. Its Bluetooth had to be enabled on the dimmer first.
-  # Logged once per address per minute; every Shelly in the house advertises several times
-  # a second. The address it prints is the one the next step needs.
-  on_ble_advertise:
-    - then:
-        - lambda: |-
-            id(ble_adverts_seen) += 1;
-            static const auto SHELLY = esp32_ble_tracker::ESPBTUUID::from_uint16(0x0BA9);
-            const uint64_t addr = x.address_uint64();
-            bool shelly_id = false;
-            for (auto &md : x.get_manufacturer_datas())
-              shelly_id |= md.uuid == SHELLY;
-            const bool shelly_oui = (addr >> 24) == 0xACEBE6;
-            if (!shelly_id && !shelly_oui)
-              return;
-            static std::map<uint64_t, uint32_t> last_logged;
-            const uint32_t now = millis();
-            auto it = last_logged.find(addr);
-            if (it != last_logged.end() && now - it->second < 60000)
-              return;
-            last_logged[addr] = now;
-            ESP_LOGI("ble_check", "Shelly? %s rssi=%d name='%s' company_id=%s oui=%s",
-                     x.address_str().c_str(), x.get_rssi(), x.get_name().c_str(),
-                     shelly_id ? "0BA9" : "-", shelly_oui ? "AC:EB:E6" : "-");
 
 # --- Dimmer over Bluetooth (#1152) ----------------------------------------------------------
 # This is the ONLY thing that drives the toilet light. The HA automation that used to
@@ -174,13 +126,6 @@ ble_client:
           format: Disconnected
 
 sensor:
-  - platform: template
-    name: BLE advertisements seen
-    lambda: return id(ble_adverts_seen);
-    accuracy_decimals: 0
-    state_class: total_increasing
-    update_interval: 30s
-
   # RX control: the length of the response waiting in Data, 0 while the dimmer prepares it.
   - platform: ble_client
     id: dimmer_rx_len
@@ -249,7 +194,7 @@ text_sensor:
           if (buf.size() < want)
             ESP_LOGW("dimmer_ble", "Response short: %u of %u bytes after %u reads",
                      (unsigned) buf.size(), (unsigned) want, (unsigned) id(dimmer_rx_reads));
-          ESP_LOGI("dimmer_ble", "RPC response (%u bytes, %u reads): %s", (unsigned) buf.size(),
+          ESP_LOGD("dimmer_ble", "RPC response (%u bytes, %u reads): %s", (unsigned) buf.size(),
                    (unsigned) id(dimmer_rx_reads), buf.c_str());
           id(dimmer_rx_expected) = 0;
 
@@ -281,41 +226,9 @@ text_sensor:
             return;
           }
           id(dimmer_auth_retries) += 1;
-          ESP_LOGI("dimmer_ble", "Got a digest challenge; retrying %s with auth",
+          ESP_LOGD("dimmer_ble", "Got a digest challenge; retrying %s with auth",
                    id(dimmer_last_method).c_str());
           id(dimmer_rpc)->execute(id(dimmer_last_method), id(dimmer_last_params));
-
-button:
-  - platform: template
-    name: "Dimmer BLE: connect"
-    on_press:
-      - ble_client.connect: toilet_dimmer
-  - platform: template
-    name: "Dimmer BLE: disconnect"
-    on_press:
-      - ble_client.disconnect: toilet_dimmer
-  # Drops the stored pairing keys on THIS side only; the dimmer keeps its own bond entry.
-  - platform: template
-    name: "Dimmer BLE: forget pairing"
-    on_press:
-      - ble_client.remove_bond:
-          id: toilet_dimmer
-  - platform: template
-    name: "Dimmer RPC: device info"
-    on_press:
-      - lambda: id(dimmer_auth_retries) = 0;
-      - script.execute:
-          id: dimmer_rpc
-          method: Shelly.GetDeviceInfo
-          params: ""
-  - platform: template
-    name: "Dimmer RPC: toggle light"
-    on_press:
-      - lambda: id(dimmer_auth_retries) = 0;
-      - script.execute:
-          id: dimmer_rpc
-          method: Light.Toggle
-          params: '{"id":0}'
 
 # The co-processor's firmware, bundled into this image so the panel can flash its own C6.
 # The stock image Waveshare shipped answers Wi-Fi RPCs but times out on the system ones
@@ -528,8 +441,6 @@ globals:
     type: bool
     restore_value: false
     initial_value: "false"
-  # Advertisements of any kind heard since boot (#1152 bring-up). Rising = BLE scanning
-  # works; stuck at 0 with no "BT controller init failed" in the log = scanning never started.
   # Automatic co-processor update attempts, kept across reboots. See `update:`.
   - id: c6_update_attempts
     type: uint8_t
@@ -585,17 +496,12 @@ globals:
     restore_value: false
     initial_value: "0"
 
-  - id: ble_adverts_seen
-    type: uint32_t
-    restore_value: false
-    initial_value: "0"
-
 script:
   # Occupied -> light on at 100%, vacant -> off, both with a 1 s fade. This replaces the HA
   # automation, so the numbers match what it used to send (brightness_pct 100, transition 1).
-  # Resets the auth-retry budget first, exactly as the manual buttons do, so a rotated nonce
-  # is re-challenged rather than counted as a failure. If the BLE link happens to be down the
-  # command is logged and dropped, to be retried on the next occupancy change.
+  # Resets the auth-retry budget first, so a rotated nonce is re-challenged rather than
+  # counted as a failure. If the BLE link happens to be down the command is logged and
+  # dropped, to be retried on the next occupancy change.
   - id: command_light
     parameters:
       # Not named `on`, because YAML reads on/off/yes/no as booleans; the parameter and the
@@ -681,7 +587,7 @@ script:
             - lambda: |-
                 // The auth object is left out of the log: it is replayable until the nonce
                 // rotates.
-                ESP_LOGI("dimmer_ble", "Sent %s (%u bytes, paired: %s, auth: %s)", method.c_str(),
+                ESP_LOGD("dimmer_ble", "Sent %s (%u bytes, paired: %s, auth: %s)", method.c_str(),
                          (unsigned) id(dimmer_request).size(),
                          id(toilet_dimmer)->is_paired() ? "yes" : "no",
                          id(dimmer_nonce).empty() ? "no" : "yes");
@@ -691,7 +597,7 @@ script:
             - logger.log:
                 level: WARN
                 tag: dimmer_ble
-                format: "Not connected; press 'Dimmer BLE: connect' first"
+                format: Light command skipped, dimmer not connected over BLE
 
   # Plays the theme for as long as the room is occupied. `mode: restart` so a quick
   # vacant/occupied cycle cannot leave two loops running.
