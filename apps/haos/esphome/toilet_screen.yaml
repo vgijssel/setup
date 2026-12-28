@@ -120,6 +120,11 @@ ble_client:
           esp_err_t err = id(toilet_dimmer)->pair();
           if (err != ESP_OK)
             ESP_LOGW("dimmer_ble", "pair() failed: %s", esp_err_to_name(err));
+          // The dimmer may have changed state (or rebooted) while we were disconnected, so
+          // forget what we last sent and let sync_light reassert the current occupancy.
+          id(dimmer_sent_valid) = false;
+          id(dimmer_busy) = false;
+      - script.execute: sync_light
     on_disconnect:
       - logger.log:
           tag: dimmer_ble
@@ -166,6 +171,7 @@ sensor:
                       level: WARN
                       tag: dimmer_ble
                       format: No response after 3 s
+                  - lambda: id(dimmer_busy) = false;
 
 text_sensor:
   # Data: the JSON response, one MTU-sized chunk per read (244 bytes at the MTU of 247 this
@@ -198,11 +204,22 @@ text_sensor:
                    (unsigned) id(dimmer_rx_reads), buf.c_str());
           id(dimmer_rx_expected) = 0;
 
+          // Anything that is not a 401 ends this transaction. A `result` means the light is
+          // now at dimmer_inflight_on, so record it and re-run sync_light in case occupancy
+          // changed while the RPC was in flight. A non-result, non-401 error is left for the
+          // next occupancy change or reconnect rather than retried in a tight loop.
           // A 401 carries the challenge as a JSON string inside error.message, so its quotes
           // arrive escaped: ...\"nonce\": \"<value>\"... A value never contains a backslash
           // or a quote, so it runs up to the next of either.
-          if (buf.find("\"code\":401") == std::string::npos)
+          if (buf.find("\"code\":401") == std::string::npos) {
+            id(dimmer_busy) = false;
+            if (buf.find("\"result\":") != std::string::npos) {
+              id(dimmer_sent_on) = id(dimmer_inflight_on);
+              id(dimmer_sent_valid) = true;
+              id(sync_light)->execute();
+            }
             return;
+          }
           auto field = [&buf](const char *key) -> std::string {
             size_t p = buf.find(key);
             if (p == std::string::npos)
@@ -216,6 +233,7 @@ text_sensor:
           const std::string realm = field("realm");
           if (nonce.empty() || realm.empty()) {
             ESP_LOGW("dimmer_ble", "401 without a usable challenge");
+            id(dimmer_busy) = false;
             return;
           }
           id(dimmer_nonce) = nonce;
@@ -223,6 +241,7 @@ text_sensor:
           id(dimmer_nc) = 1;
           if (id(dimmer_auth_retries) >= 1) {
             ESP_LOGW("dimmer_ble", "Still 401 with a fresh nonce: check toilet_dimmer_password");
+            id(dimmer_busy) = false;
             return;
           }
           id(dimmer_auth_retries) += 1;
@@ -267,6 +286,11 @@ update:
                 ESP_LOGW("c6_update", "Co-processor %s -> %s, automatic attempt %u of 3",
                          x.current_version.c_str(), x.latest_version.c_str(),
                          (unsigned) id(c6_update_attempts));
+                // Best-effort flush before the transfer: ESPHome stores a restore global on
+                // its next poll and buffers the flash write, so a watchdog reset in the brief
+                // window before that could still lose the increment. The 3-attempt guard is
+                // the backstop against a reflash boot-loop, not this line.
+                global_preferences->sync();
             - update.perform: c6_update
           else:
             - logger.log:
@@ -278,7 +302,16 @@ update:
 # HAOS is on VLAN 30, and mDNS does not cross VLANs, so neither Home Assistant nor the
 # Device Builder can resolve `toilet-screen.local`. The address is recorded in
 # apps/network/network.md under "VLAN 50 static allocations."
+# Both reboot timeouts are turned off. .base.yaml leaves ESPHome's defaults, which reboot
+# the device when no API client (Home Assistant) connects for 15 min, or Wi-Fi stays down.
+# That would defeat #1152 -- a prolonged HA or Wi-Fi outage is exactly when the panel must
+# keep driving the light locally -- and a reboot also clears `occupied`. The Shelly configs
+# turn these off for the same reason.
+api:
+  reboot_timeout: 0s
+
 wifi:
+  reboot_timeout: 0s
   manual_ip:
     static_ip: 192.168.50.8
     gateway: 192.168.50.1
@@ -477,6 +510,35 @@ globals:
     restore_value: false
     initial_value: "0"
 
+  # Light-command state machine (see command_light / sync_light). want = the state occupancy
+  # asks for; have_want = an occupancy event has set it at least once (so a bare reconnect
+  # before any occupancy asserts nothing); busy = an RPC is in flight; inflight = the value
+  # that RPC is sending; sent/sent_valid = the last value the dimmer confirmed with a result.
+  - id: dimmer_want_on
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_have_want
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_busy
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_inflight_on
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_sent_on
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_sent_valid
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
   # The response being reassembled from Data reads, and the length RX control announced.
   - id: dimmer_rx_buf
     type: std::string
@@ -508,13 +570,42 @@ script:
       # args at the call sites must avoid those words.
       want_on: bool
     then:
-      - lambda: id(dimmer_auth_retries) = 0;
-      - script.execute:
-          id: dimmer_rpc
-          method: Light.Set
-          params: !lambda |-
-            return want_on ? "{\"id\":0,\"on\":true,\"brightness\":100,\"transition_duration\":1}"
-                           : "{\"id\":0,\"on\":false,\"transition_duration\":1}";
+      # Record the desired state and hand off to sync_light. refresh_status may call this
+      # again before the Bluetooth round-trip finishes, so the two steps are split: this one
+      # only updates the target, sync_light owns the single in-flight RPC.
+      - lambda: |-
+          id(dimmer_want_on) = want_on;
+          id(dimmer_have_want) = true;
+      - script.execute: sync_light
+
+  # Sends a single light command only when there is a target, the link is up, nothing is in
+  # flight, and the target differs from what was last confirmed sent. That guard is what
+  # keeps the transaction atomic: a second occupancy change while an RPC is pending does not
+  # start a competing request (which would clobber the shared dimmer_last_* / dimmer_rx_*
+  # state and let a 401 retry resend the wrong call); it waits, and the completion handlers
+  # re-run sync_light. It also means a missed change during a disconnect is reasserted from
+  # on_connect rather than lost.
+  - id: sync_light
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(dimmer_have_want) && !id(dimmer_busy) &&
+                     id(toilet_dimmer)->connected() &&
+                     (!id(dimmer_sent_valid) || id(dimmer_want_on) != id(dimmer_sent_on));
+          then:
+            - lambda: |-
+                id(dimmer_busy) = true;
+                id(dimmer_inflight_on) = id(dimmer_want_on);
+                id(dimmer_auth_retries) = 0;
+            - script.execute:
+                id: dimmer_rpc
+                method: Light.Set
+                params: !lambda |-
+                  return id(dimmer_inflight_on)
+                    ? "{\"id\":0,\"on\":true,\"brightness\":100,\"transition_duration\":1}"
+                    : "{\"id\":0,\"on\":false,\"transition_duration\":1}";
 
   # One Shelly RPC over Bluetooth. Write the length to TX control and the request to Data,
   # then poll RX control. This uses ble_write, not a lambda on get_characteristic(), because
@@ -598,6 +689,7 @@ script:
                 level: WARN
                 tag: dimmer_ble
                 format: Light command skipped, dimmer not connected over BLE
+            - lambda: id(dimmer_busy) = false;
 
   # Plays the theme for as long as the room is occupied. `mode: restart` so a quick
   # vacant/occupied cycle cannot leave two loops running.
