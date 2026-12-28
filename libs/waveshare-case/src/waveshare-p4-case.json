@@ -1,0 +1,474 @@
+{
+  "commands": [
+    {
+      "command": "parameters.add",
+      "params": { "name": "mod_w", "expression": "86.5 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "mod_h", "expression": "86.5 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "mod_t", "expression": "14 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "fit", "expression": "0.4 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "chin", "expression": "10 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "frame", "expression": "4.5 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "face_t", "expression": "2.2 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "win", "expression": "76 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "plate_t", "expression": "4.5 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "pad_h", "expression": "1.5 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "gap_f", "expression": "0.3 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cav_w", "expression": "mod_w + 2*fit" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cav_h", "expression": "mod_h + 2*fit + chin" }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "cav_d",
+        "expression": "plate_t + pad_h + mod_t + gap_f"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "shell_w", "expression": "cav_w + 2*frame" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "shell_h", "expression": "cav_h + 2*frame" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "shell_d", "expression": "cav_d + face_t" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cy", "expression": "chin/2" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cleat_x", "expression": "30 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cl_run", "expression": "7 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cl_blunt", "expression": "2.5 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cl_clear", "expression": "0.566 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "y0", "expression": "mod_h/2 + fit" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "y1", "expression": "y0 + chin" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cl_y0", "expression": "y0 + 0.35 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "pl_top", "expression": "cl_y0 + cl_run" }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "cl_z_y0",
+        "expression": "plate_t + cl_blunt + cl_run + cl_clear + cl_y0 - y0"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "cl_z_y1", "expression": "cl_z_y0 - chin" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "scr_y", "expression": "30 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "scr_z", "expression": "3 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "pl_gap", "expression": "0.45 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "slide", "expression": "8 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "pl_x", "expression": "mod_w/2 + fit - pl_gap" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "pl_bot", "expression": "y0 - slide - 0.65 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "box_pitch", "expression": "60 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "beam_y", "expression": "14 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "win_x", "expression": "29 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "pad_x", "expression": "36 mm" }
+    },
+    {
+      "command": "parameters.add",
+      "params": { "name": "pad_y", "expression": "29 mm" }
+    },
+
+    {
+      "command": "solid.box",
+      "params": {
+        "name": "ShellBlock",
+        "body_name": "Shell",
+        "length": "shell_w",
+        "width": "shell_h",
+        "height": "shell_d",
+        "center": ["0", "cy", "shell_d/2"]
+      }
+    },
+    {
+      "command": "solid.fillet",
+      "params": {
+        "name": "ShellCorners",
+        "radius": 3,
+        "edges": [
+          [48.15, -48.15, 11.25],
+          [-48.15, -48.15, 11.25],
+          [48.15, 58.15, 11.25],
+          [-48.15, 58.15, 11.25]
+        ]
+      }
+    },
+    {
+      "command": "solid.box",
+      "params": {
+        "name": "Cavity",
+        "operation": "cut",
+        "length": "cav_w",
+        "width": "cav_h",
+        "height": "cav_d + 10",
+        "center": ["0", "cy", "(cav_d - 10)/2"]
+      }
+    },
+    {
+      "command": "solid.box",
+      "params": {
+        "name": "Window",
+        "operation": "cut",
+        "length": "win",
+        "width": "win",
+        "height": "face_t + 10",
+        "center": ["0", "0", "cav_d + (face_t + 10)/2"]
+      }
+    },
+    {
+      "command": "solid.fillet",
+      "params": {
+        "name": "WindowCorners",
+        "radius": 2,
+        "edges": [
+          [38, 38, 21.4],
+          [-38, 38, 21.4],
+          [38, -38, 21.4],
+          [-38, -38, 21.4]
+        ]
+      }
+    },
+
+    {
+      "command": "sketch.create",
+      "params": { "name": "ChinWedgeSk", "plane": "YZ", "offset": "cleat_x" }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "closed": true,
+        "points": [
+          ["y0", "cl_z_y0"],
+          ["y1", "cl_z_y1"],
+          ["y1", "cav_d"],
+          ["y0", "cav_d"]
+        ]
+      }
+    },
+    { "command": "sketch.finish", "params": {} },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "name": "ChinWedge",
+        "operation": "join",
+        "targets": ["Shell"],
+        "direction": "positive",
+        "distance": "mod_w/2 + fit - cleat_x"
+      }
+    },
+    {
+      "command": "solid.mirror",
+      "params": {
+        "name": "ChinWedgeMir",
+        "features": ["ChinWedge"],
+        "plane": "YZ",
+        "combine": true
+      }
+    },
+
+    {
+      "command": "solid.hole",
+      "params": {
+        "name": "SideScrewR",
+        "position": ["shell_w/2 + 2", "-scr_y", "scr_z"],
+        "direction": [-1, 0, 0],
+        "depth": "frame + 1",
+        "diameter": 3.4,
+        "type": "countersink",
+        "cs_diameter": 6.6,
+        "cs_angle": 90
+      }
+    },
+    {
+      "command": "solid.hole",
+      "params": {
+        "name": "SideScrewL",
+        "position": ["-shell_w/2 - 2", "-scr_y", "scr_z"],
+        "direction": [1, 0, 0],
+        "depth": "frame + 1",
+        "diameter": 3.4,
+        "type": "countersink",
+        "cs_diameter": 6.6,
+        "cs_angle": 90
+      }
+    },
+
+    {
+      "command": "sketch.create",
+      "params": { "name": "PlateSk", "plane": "XY" }
+    },
+    {
+      "command": "sketch.rectangle.two_point",
+      "params": { "p0": ["-pl_x", "-pl_bot"], "p1": ["pl_x", "pl_top"] }
+    },
+    { "command": "sketch.finish", "params": {} },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "name": "PlateBase",
+        "operation": "new",
+        "body_name": "Plate",
+        "direction": "positive",
+        "distance": "plate_t"
+      }
+    },
+
+    {
+      "command": "solid.box",
+      "params": {
+        "name": "WindowTop",
+        "operation": "cut",
+        "targets": ["Plate"],
+        "length": "2*win_x",
+        "width": "pl_top + 5 mm - beam_y",
+        "height": "plate_t + 10 mm",
+        "center": ["0", "(beam_y + pl_top + 5 mm)/2", "plate_t/2"]
+      }
+    },
+    {
+      "command": "solid.box",
+      "params": {
+        "name": "WindowBot",
+        "operation": "cut",
+        "targets": ["Plate"],
+        "length": "2*win_x",
+        "width": "pl_bot + 5 mm - beam_y",
+        "height": "plate_t + 10 mm",
+        "center": ["0", "-(beam_y + pl_bot + 5 mm)/2", "plate_t/2"]
+      }
+    },
+
+    {
+      "command": "solid.hole",
+      "params": {
+        "name": "BoxScrewR",
+        "position": ["box_pitch/2", "0", "plate_t"],
+        "diameter": 4.3,
+        "type": "counterbore",
+        "cb_diameter": 7.6,
+        "cb_depth": 2
+      }
+    },
+    {
+      "command": "solid.hole",
+      "params": {
+        "name": "BoxScrewL",
+        "position": ["-box_pitch/2", "0", "plate_t"],
+        "diameter": 4.3,
+        "type": "counterbore",
+        "cb_diameter": 7.6,
+        "cb_depth": 2
+      }
+    },
+
+    {
+      "command": "solid.box",
+      "params": {
+        "name": "Pad",
+        "operation": "join",
+        "targets": ["Plate"],
+        "length": "14 mm",
+        "width": "12 mm",
+        "height": "pad_h",
+        "center": ["pad_x", "-pad_y", "plate_t + pad_h/2"]
+      }
+    },
+    {
+      "command": "solid.pattern.rectangular",
+      "params": {
+        "name": "Pads",
+        "features": ["Pad"],
+        "dir1": [-1, 0, 0],
+        "count1": 2,
+        "spacing1": "2*pad_x",
+        "dir2": [0, 1, 0],
+        "count2": 2,
+        "spacing2": "2*pad_y"
+      }
+    },
+
+    {
+      "command": "sketch.create",
+      "params": { "name": "PlCleatSk", "plane": "YZ", "offset": "cleat_x" }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "closed": true,
+        "points": [
+          ["cl_y0", "plate_t"],
+          ["pl_top", "plate_t"],
+          ["pl_top", "plate_t + cl_blunt"],
+          ["cl_y0", "plate_t + cl_blunt + cl_run"]
+        ]
+      }
+    },
+    { "command": "sketch.finish", "params": {} },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "name": "PlCleat",
+        "operation": "join",
+        "targets": ["Plate"],
+        "direction": "positive",
+        "distance": "pl_x - cleat_x"
+      }
+    },
+    {
+      "command": "solid.mirror",
+      "params": {
+        "name": "PlCleatMir",
+        "features": ["PlCleat"],
+        "plane": "YZ",
+        "combine": true
+      }
+    },
+
+    {
+      "command": "solid.cylinder",
+      "params": {
+        "name": "PilotR",
+        "operation": "cut",
+        "targets": ["Plate"],
+        "diameter": 2.5,
+        "height": 10,
+        "base": ["pl_x", "-scr_y", "scr_z"],
+        "axis": [-1, 0, 0]
+      }
+    },
+    {
+      "command": "solid.cylinder",
+      "params": {
+        "name": "PilotL",
+        "operation": "cut",
+        "targets": ["Plate"],
+        "diameter": 2.5,
+        "height": 10,
+        "base": ["-pl_x", "-scr_y", "scr_z"],
+        "axis": [1, 0, 0]
+      }
+    },
+
+    {
+      "command": "solid.chamfer",
+      "params": {
+        "name": "FrontEdge",
+        "body": "Shell",
+        "distance": 0.8,
+        "edges": [[0, 58.15, 22.5]]
+      }
+    },
+    {
+      "command": "solid.chamfer",
+      "params": {
+        "name": "WindowEdge",
+        "body": "Shell",
+        "distance": 0.6,
+        "edges": [[0, 38, 22.5]]
+      }
+    },
+
+    {
+      "command": "body.print_face",
+      "params": { "body": "Shell", "point": [0, 50, 22.5] }
+    },
+    {
+      "command": "body.print_face",
+      "params": { "body": "Plate", "point": [40, 0, 0] }
+    }
+  ]
+}

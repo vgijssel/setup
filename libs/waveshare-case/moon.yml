@@ -1,0 +1,45 @@
+language: bash
+layer: library
+# Wall mount for the Waveshare ESP32-P4 display panel, the variant without the relay
+# base. The source of truth is a SolidCraft command script, not a mesh: src/ holds the
+# parametric recipe and every printable artifact is derived from it, so dist/ is generated
+# and git carries only dist/.gitignore.
+tasks:
+  # The guard that matters. The script replays through the public command API rather than
+  # through a serialized timeline, so it survives a solidcraft-cli upgrade -- but only as long as
+  # something checks. Release 0.70.0 changed how an unscoped `join` extrude picks its target
+  # bodies, which silently merged the two parts into one and dropped both pilot holes; the
+  # build still reported success. The assertions below are the measured geometry, so that
+  # class of change fails here instead of on the print bed. No network, no desktop app.
+  test:
+    command: bats tests/model.bats
+    inputs:
+      - file: ./tests/model.bats
+      - file: ./src/waveshare-p4-case.json
+      - "@group(solidcraft_bin)"
+    options:
+      runFromWorkspaceRoot: false
+      cache: true
+
+  # Rebuild the printable and editable artifacts. `waveshare-p4-case.sc` is the one to open
+  # in SolidCraft to carry the design on: it restores the parameters, the feature timeline and
+  # both print-face marks, so `Send to Slicer` lays each body on the correct face.
+  #
+  # The `.3mf` here comes out as the bodies lie in the model, because `--out` does not apply
+  # the print faces. Slice from the `.sc` instead when orientation matters.
+  build:
+    command: >
+      solidcraft-cli run src/waveshare-p4-case.json
+      --save dist/waveshare-p4-case.sc
+      --out dist/waveshare-p4-case.3mf
+      --out dist/waveshare-p4-case.step
+    inputs:
+      - file: ./src/waveshare-p4-case.json
+      - "@group(solidcraft_bin)"
+    outputs:
+      - dist/waveshare-p4-case.sc
+      - dist/waveshare-p4-case.3mf
+      - dist/waveshare-p4-case.step
+    options:
+      runFromWorkspaceRoot: false
+      cache: true

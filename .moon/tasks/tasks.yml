@@ -50,3 +50,8 @@ fileGroups:
     - /bin/claude
     - /bin/.claude-code-*
     - /bin/hermit
+
+  solidcraft_bin:
+    - /bin/solidcraft-cli
+    - /bin/.solidcraft-cli-*
+    - /bin/hermit
