@@ -1,6 +1,10 @@
 substitutions:
   device_name: toilet-screen
   entity_id: toilet_screen
+  # The toilet dimmer's web-UI password (user `admin`), for Shelly's digest auth over
+  # Bluetooth (see
+  # dimmer_rpc). Pasted into a C++ string literal, so it must not contain `"` or `\`.
+  dimmer_password: !secret toilet_dimmer_password
 
 packages:
   base: !include .base.yaml
@@ -136,21 +140,27 @@ esp32_ble_tracker:
                      x.address_str().c_str(), x.get_rssi(), x.get_name().c_str(),
                      shelly_id ? "0BA9" : "-", shelly_oui ? "AC:EB:E6" : "-");
 
-# --- Dimmer over Bluetooth (pairing experiment for #1152) -----------------------------------
+# --- Dimmer over Bluetooth (#1152) ----------------------------------------------------------
+# This is the ONLY thing that drives the toilet light. The HA automation that used to
+# (Toilet - Screen Occupancy Lights) is gone, so the light follows occupancy whether or not
+# Wi-Fi or Home Assistant is up -- which is the whole point of #1152. command_light below is
+# called from refresh_status on every occupancy change.
+#
 # Shelly RPC over GATT, as aioshelly's rpc_device/blerpc.py speaks it: write the request
 # length (uint32, big-endian) to TX control, write the JSON request to Data, then poll RX
 # control until it holds the response length and read the response from Data. Firmware 2.x
 # accepts RPC over Bluetooth only from a BONDED client once the device is provisioned (this
-# one is), so the client pairs as soon as it connects, with Just Works pairing since `io_capability`
-# defaults to `none`. The dimmer must have "Bluetooth device control" (`ble.rpc.enable`) on.
+# one is), so the client pairs as soon as it connects, with Just Works pairing since
+# `io_capability` defaults to `none`. The dimmer must have "Bluetooth device control"
+# (`ble.rpc.enable`) on, and a web-UI password set (see dimmer_rpc's digest auth).
 #
-# Driven by hand from HA for now: connect, then "Dimmer RPC: device info" (allowed without
-# the device password over HTTP, so it shows whether the transport works) and "Dimmer RPC:
-# toggle light" (which shows whether a bonded Bluetooth client still needs the password).
+# auto_connect keeps the link up continuously, so a command goes out the moment occupancy
+# changes with no connect latency. The dimmer allows 4 concurrent BLE connections, and the
+# tracker in the preceding block goes on scanning while this one is held.
 ble_client:
   - id: toilet_dimmer
     mac_address: AC:EB:E6:FC:A3:26
-    auto_connect: false
+    auto_connect: true
     on_connect:
       - lambda: |-
           ESP_LOGI("dimmer_ble", "Connected; requesting pairing (already bonded: %s)",
@@ -243,6 +253,38 @@ text_sensor:
                    (unsigned) id(dimmer_rx_reads), buf.c_str());
           id(dimmer_rx_expected) = 0;
 
+          // A 401 carries the challenge as a JSON string inside error.message, so its quotes
+          // arrive escaped: ...\"nonce\": \"<value>\"... A value never contains a backslash
+          // or a quote, so it runs up to the next of either.
+          if (buf.find("\"code\":401") == std::string::npos)
+            return;
+          auto field = [&buf](const char *key) -> std::string {
+            size_t p = buf.find(key);
+            if (p == std::string::npos)
+              return "";
+            p = buf.find_first_not_of("\\\": ", p + strlen(key));
+            if (p == std::string::npos)
+              return "";
+            return buf.substr(p, buf.find_first_of("\\\"", p) - p);
+          };
+          const std::string nonce = field("nonce");
+          const std::string realm = field("realm");
+          if (nonce.empty() || realm.empty()) {
+            ESP_LOGW("dimmer_ble", "401 without a usable challenge");
+            return;
+          }
+          id(dimmer_nonce) = nonce;
+          id(dimmer_realm) = realm;
+          id(dimmer_nc) = 1;
+          if (id(dimmer_auth_retries) >= 1) {
+            ESP_LOGW("dimmer_ble", "Still 401 with a fresh nonce: check toilet_dimmer_password");
+            return;
+          }
+          id(dimmer_auth_retries) += 1;
+          ESP_LOGI("dimmer_ble", "Got a digest challenge; retrying %s with auth",
+                   id(dimmer_last_method).c_str());
+          id(dimmer_rpc)->execute(id(dimmer_last_method), id(dimmer_last_params));
+
 button:
   - platform: template
     name: "Dimmer BLE: connect"
@@ -261,15 +303,19 @@ button:
   - platform: template
     name: "Dimmer RPC: device info"
     on_press:
+      - lambda: id(dimmer_auth_retries) = 0;
       - script.execute:
           id: dimmer_rpc
-          request: '{"id":1,"src":"toilet-screen","method":"Shelly.GetDeviceInfo"}'
+          method: Shelly.GetDeviceInfo
+          params: ""
   - platform: template
     name: "Dimmer RPC: toggle light"
     on_press:
+      - lambda: id(dimmer_auth_retries) = 0;
       - script.execute:
           id: dimmer_rpc
-          request: '{"id":2,"src":"toilet-screen","method":"Light.Toggle","params":{"id":0}}'
+          method: Light.Toggle
+          params: '{"id":0}'
 
 # The co-processor's firmware, bundled into this image so the panel can flash its own C6.
 # The stock image Waveshare shipped answers Wi-Fi RPCs but times out on the system ones
@@ -490,6 +536,36 @@ globals:
     restore_value: true
     initial_value: "0"
 
+  # Shelly RPC session state: request counter, the request being sent, and the digest
+  # challenge (nonce, realm, nonce count) the dimmer last issued. See dimmer_rpc.
+  - id: dimmer_rpc_seq
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: dimmer_request
+    type: std::string
+    restore_value: false
+  - id: dimmer_last_method
+    type: std::string
+    restore_value: false
+  - id: dimmer_last_params
+    type: std::string
+    restore_value: false
+  - id: dimmer_nonce
+    type: std::string
+    restore_value: false
+  - id: dimmer_realm
+    type: std::string
+    restore_value: false
+  - id: dimmer_nc
+    type: uint32_t
+    restore_value: false
+    initial_value: "1"
+  - id: dimmer_auth_retries
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
+
   # The response being reassembled from Data reads, and the length RX control announced.
   - id: dimmer_rx_buf
     type: std::string
@@ -515,16 +591,73 @@ globals:
     initial_value: "0"
 
 script:
+  # Occupied -> light on at 100%, vacant -> off, both with a 1 s fade. This replaces the HA
+  # automation, so the numbers match what it used to send (brightness_pct 100, transition 1).
+  # Resets the auth-retry budget first, exactly as the manual buttons do, so a rotated nonce
+  # is re-challenged rather than counted as a failure. If the BLE link happens to be down the
+  # command is logged and dropped, to be retried on the next occupancy change.
+  - id: command_light
+    parameters:
+      # Not named `on`, because YAML reads on/off/yes/no as booleans; the parameter and the
+      # args at the call sites must avoid those words.
+      want_on: bool
+    then:
+      - lambda: id(dimmer_auth_retries) = 0;
+      - script.execute:
+          id: dimmer_rpc
+          method: Light.Set
+          params: !lambda |-
+            return want_on ? "{\"id\":0,\"on\":true,\"brightness\":100,\"transition_duration\":1}"
+                           : "{\"id\":0,\"on\":false,\"transition_duration\":1}";
+
   # One Shelly RPC over Bluetooth. Write the length to TX control and the request to Data,
   # then poll RX control. This uses ble_write, not a lambda on get_characteristic(), because
   # ESPHome frees its service cache once discovery completes, so a later lookup always
   # returns nullptr, while ble_write resolves its handle at discovery. It also picks the
   # write type the characteristic allows and waits for each write to be acknowledged.
   - id: dimmer_rpc
-    mode: single
+    mode: queued
     parameters:
-      request: string
+      method: string
+      params: string
     then:
+      # Builds the frame. With a nonce from an earlier 401 it carries Shelly's digest auth,
+      # exactly as aioshelly's rpc_device/wsrpc.py computes it:
+      #   ha1      = sha256("<user>:<realm>:<password>"), the user being `admin`
+      #   ha2      = sha256("dummy_method:dummy_uri")
+      #   response = sha256("<ha1>:<nonce>:<nc>:<cnonce>:auth:<ha2>")
+      # The first command after boot has no nonce yet, so it draws a 401 that supplies one
+      # and is retried once from the response handler; later commands reuse that nonce.
+      - lambda: |-
+          auto hex_sha256 = [](const std::string &in) {
+            sha256::SHA256 h;
+            h.init();
+            h.add(in);
+            h.calculate();
+            char out[65];
+            h.get_hex(out);
+            return std::string(out);
+          };
+          id(dimmer_last_method) = method;
+          id(dimmer_last_params) = params;
+          std::string req = "{\"id\":" + to_string(++id(dimmer_rpc_seq)) +
+                            ",\"src\":\"toilet-screen\",\"method\":\"" + method + "\"";
+          if (!params.empty())
+            req += ",\"params\":" + params;
+          if (!id(dimmer_nonce).empty()) {
+            char cnonce[17];
+            snprintf(cnonce, sizeof(cnonce), "%08" PRIx32 "%08" PRIx32, random_uint32(), random_uint32());
+            const std::string ha1 = hex_sha256("admin:" + id(dimmer_realm) + ":" + "${dimmer_password}");
+            const std::string ha2 = hex_sha256("dummy_method:dummy_uri");
+            const std::string nc = to_string(id(dimmer_nc)++);
+            const std::string response =
+                hex_sha256(ha1 + ":" + id(dimmer_nonce) + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+            req += ",\"auth\":{\"realm\":\"" + id(dimmer_realm) + "\",\"username\":\"admin\",\"nonce\":\"" +
+                   id(dimmer_nonce) + "\",\"nc\":" + nc + ",\"cnonce\":\"" + cnonce +
+                   "\",\"response\":\"" + response + "\",\"algorithm\":\"SHA-256\"}";
+          }
+          req += "}";
+          id(dimmer_request) = req;
       - lambda: id(dimmer_rx_polls) = 0;
       - if:
           condition:
@@ -535,17 +668,23 @@ script:
                 service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
                 characteristic_uuid: 5f6d4f53-5f52-5043-5f74-785f63746c5f
                 value: !lambda |-
-                  const uint32_t n = request.size();
+                  const uint32_t n = id(dimmer_request).size();
                   return std::vector<uint8_t>{(uint8_t) (n >> 24), (uint8_t) (n >> 16),
                                               (uint8_t) (n >> 8), (uint8_t) n};
             - ble_client.ble_write:
                 id: toilet_dimmer
                 service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
                 characteristic_uuid: 5f6d4f53-5f52-5043-5f64-6174615f5f5f
-                value: !lambda return std::vector<uint8_t>(request.begin(), request.end());
+                value: !lambda |-
+                  const auto &req = id(dimmer_request);
+                  return std::vector<uint8_t>(req.begin(), req.end());
             - lambda: |-
-                ESP_LOGI("dimmer_ble", "Sent %u bytes (paired: %s): %s", (unsigned) request.size(),
-                         id(toilet_dimmer)->is_paired() ? "yes" : "no", request.c_str());
+                // The auth object is left out of the log: it is replayable until the nonce
+                // rotates.
+                ESP_LOGI("dimmer_ble", "Sent %s (%u bytes, paired: %s, auth: %s)", method.c_str(),
+                         (unsigned) id(dimmer_request).size(),
+                         id(toilet_dimmer)->is_paired() ? "yes" : "no",
+                         id(dimmer_nonce).empty() ? "no" : "yes");
             - delay: 300ms
             - component.update: dimmer_rx_len
           else:
@@ -593,6 +732,9 @@ script:
                 id: main_page
                 bg_color: 0x140B22
             - script.execute: theme_loop
+            - script.execute:
+                id: command_light
+                want_on: true
           else:
             # Mute BEFORE stopping: the codec silences itself cleanly, whereas cutting the
             # stream first leaves the tail of the buffer to end abruptly.
@@ -610,6 +752,9 @@ script:
             - lvgl.obj.update:
                 id: main_page
                 bg_color: 0x090615
+            - script.execute:
+                id: command_light
+                want_on: false
 
 interval:
   # Spark animation. Positions and frames go straight through the LVGL 9.6 C API rather than
