@@ -4,11 +4,9 @@ tags:
   - devenv
   - chezmoi
   - development-environment
-  - macos
   - devenv
   - chezmoi
   - development-environment
-  - macos
 tasks:
   apply:
     command: chezmoi-wrapper apply --force --verbose
