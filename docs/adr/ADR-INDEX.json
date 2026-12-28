@@ -1,0 +1,6 @@
+{
+  "$schema": "../../schemas/adr-index.schema.json",
+  "schema_version": 2,
+  "adrs": [],
+  "relationships": []
+}

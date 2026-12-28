@@ -1,0 +1,5 @@
+{
+  "pre_commit": {
+    "enabled": false
+  }
+}
