@@ -1,0 +1,6 @@
+{
+  "_comment": "ADR Kit project policy. Schema: https://github.com/rvdbreemen/adr-kit/schemas/adr-kit-config.schema.json",
+  "template": {
+    "profile": "madr"
+  }
+}
