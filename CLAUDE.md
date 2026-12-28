@@ -298,8 +298,18 @@ SELF_UPGRADE_DRY_RUN=1 moon run release:self_upgrade   # commit locally, never p
 printf 'feat(x): y' | bin/commitlint  # the same rules CI applies to a PR title
 ```
 
-<!-- ADR-KIT CLAUDE START -->
-## ADR Kit
+## Architecture decisions
 
-Read `.adr-kit/ADR-guide.md` before architectural changes. Architecture decisions live in `docs/adr/`. Use `/adr-kit:context` before implementation, `/adr-kit:adr` for new decisions, and `/adr-kit:judge` before commit.
-<!-- ADR-KIT CLAUDE END -->
+Architecture decisions live in `docs/adr/` (located through `.adr-dir`) and are managed with
+`bin/adrs` ([joshrotenberg/adrs](https://github.com/joshrotenberg/adrs), pinned through Hermit in
+`third_party/hermit/adrs.hcl`). Claude Code reaches the same tool through the `adrs` MCP server in
+`.mcp.json`. Check the existing decisions before an architectural change, and record a new one for
+a durable trade-off, a new dependency, a contract, or a pattern:
+
+```bash
+bin/adrs list                         # every decision with its status
+bin/adrs search <term>                # full-text search
+bin/adrs new "Use X for Y"            # record a decision (Nygard format)
+bin/adrs new --supersedes 2 "Use Z"   # replace an earlier decision
+bin/adrs doctor                       # repository health check
+```
