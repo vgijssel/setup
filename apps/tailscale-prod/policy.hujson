@@ -1,0 +1,40 @@
+{
+	"groups": {
+		"group:admin": ["mvgijssel@github"],
+	},
+
+	"tagOwners": {
+		"tag:pikvm": ["autogroup:admin"],
+	},
+
+	"grants": [
+		// Members reach their own devices.
+		{
+			"src": ["autogroup:member"],
+			"dst": ["autogroup:self"],
+			"ip":  ["*"],
+		},
+		// Members may use exit nodes.
+		{
+			"src": ["autogroup:member"],
+			"dst": ["autogroup:internet"],
+			"ip":  ["*"],
+		},
+		// Admins reach the PiKVM over SSH and its web UI.
+		{
+			"src": ["group:admin"],
+			"dst": ["tag:pikvm"],
+			"ip":  ["tcp:22", "tcp:443"],
+		},
+	],
+
+	"ssh": [
+		// Tailscale SSH into the PiKVM, re-authenticated periodically.
+		{
+			"action": "check",
+			"src":    ["group:admin"],
+			"dst":    ["tag:pikvm"],
+			"users":  ["root"],
+		},
+	],
+}

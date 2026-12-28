@@ -1,54 +1,8 @@
-locals {
-  # Machine identification
-  machine_name = "peace-at-least"
-}
+# The tailnet policy file. Only the PiKVM is reached over Tailscale; it is not a
+# subnet router, so the policy grants no LAN routes.
+resource "tailscale_acl" "policy" {
+  acl = file("${path.module}/policy.hujson")
 
-# 1Password vault for storing Tailscale auth key
-data "onepassword_vault" "pihole_prod" {
-  name = "setup-pihole-prod"
-
-  lifecycle {
-    postcondition {
-      condition     = can(self.uuid)
-      error_message = "The 'setup-pihole-prod' vault must exist in 1Password."
-    }
-  }
-}
-
-# Tailscale auth key for the peace-at-least machine
-resource "tailscale_tailnet_key" "peace_at_least" {
-  reusable      = false
-  ephemeral     = false
-  preauthorized = true
-  description   = "Auth key for peace-at-least pihole-prod"
-  tags          = ["tag:pihole-prod"]
-}
-
-# Write Tailscale auth key to 1Password for pihole-prod to consume
-resource "onepassword_item" "tailscale_auth_key" {
-  vault    = data.onepassword_vault.pihole_prod.uuid
-  title    = "tailscale-auth-key"
-  category = "login"
-
-  section {
-    label = "Tailscale Auth Key"
-
-    field {
-      label = "authKey"
-      type  = "CONCEALED"
-      value = tailscale_tailnet_key.peace_at_least.key
-    }
-
-    field {
-      label = "machine"
-      type  = "STRING"
-      value = local.machine_name
-    }
-
-    field {
-      label = "expiresAt"
-      type  = "STRING"
-      value = tailscale_tailnet_key.peace_at_least.expires_at
-    }
-  }
+  # The policy was previously edited in the admin console; adopt it on first apply.
+  overwrite_existing_content = true
 }
