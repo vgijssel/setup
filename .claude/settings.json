@@ -1,6 +1,6 @@
 {
   "enabledPlugins": {
-    "agent-skills@addy-agent-skills": true,
-    "adr-kit@rvdbreemen-adr-kit": true
-  }
+    "agent-skills@addy-agent-skills": true
+  },
+  "enabledMcpjsonServers": ["adrs"]
 }
