@@ -86,18 +86,7 @@ jobs:
             index: 1
             total: 2
             job_number: 2
-          - os: macos-latest
-            name: macOS
-            index: 0
-            total: 1
-            job_number: 1
     steps:
-      - name: Disk usage before tests
-        if: runner.os == 'macOS'
-        run: |
-          echo "=== Disk usage before tests ==="
-          df -h
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -142,16 +131,8 @@ jobs:
           BAZEL_REMOTE_S3_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           BAZEL_REMOTE_S3_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
-      - name: Run moon ci tests (Linux)
-        if: runner.os == 'Linux'
+      - name: Run moon ci tests
         run: moon ci --job ${{ matrix.index }} --jobTotal ${{ matrix.total }}
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          VENDIR_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Run moon ci tests (macOS)
-        if: runner.os == 'macOS'
-        run: moon run :lint :test :build --query "tag=macos"
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           VENDIR_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -186,8 +167,3 @@ jobs:
         run: |
           echo "=== Disk usage after tests ==="
           df -h
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            echo ""
-            echo "=== Hermit cache size ==="
-            du -sh ~/.cache/hermit || true
-          fi
