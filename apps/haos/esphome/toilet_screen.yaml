@@ -1,12 +1,24 @@
 substitutions:
   device_name: toilet-screen
   entity_id: toilet_screen
+  # The toilet dimmer's web-UI password (user `admin`), for Shelly's digest auth over
+  # Bluetooth (see
+  # dimmer_rpc). Pasted into a C++ string literal, so it must not contain `"` or `\`.
+  dimmer_password: !secret toilet_dimmer_password
 
 packages:
   base: !include .base.yaml
 
 esphome:
   name: ${device_name}
+  on_boot:
+    # After setup, so the update entity has asked the C6 for its version. Once it reports
+    # the bundled image, the automatic-update budget is restored for the next bundle.
+    - priority: -100
+      then:
+        - lambda: |-
+            if (id(c6_update).state == update::UPDATE_STATE_NO_UPDATE && id(c6_update_attempts) != 0)
+              id(c6_update_attempts) = 0;
 
 # The ESP32-P4 has no radio of its own and no Arduino support, so this is an ESP-IDF build
 # with the Wi-Fi coming off an onboard ESP32-C6 over SDIO (see `esp32_hosted` below).
@@ -34,16 +46,18 @@ psram:
 
 logger:
   # The onboard CH343 USB-UART bridge is wired to UART0, so this is what `esphome logs`
-  # reads over the USB-C port.
+  # reads over the USB-C port. Level is INFO (from .base.yaml); the BLE RPC path logs at
+  # DEBUG, so a normal occupancy change is silent and only failures show.
   hardware_uart: UART0
 
 # --- Network -------------------------------------------------------------------------
 # Wi-Fi is provided by an onboard ESP32-C6 reached over 4-bit SDIO. ESPHome pins the host
-# side of esp-hosted (v3.0.10 as of 2026.12) and the co-processor must run the matching
-# image or the link comes up and then drops packets. Waveshare's own tooling ships
-# `c6/esp_hosted-3.0.10.bin`, and the stock co-processor firmware on this unit matched, so
-# no reflash was needed. `esphome.io/components/esp32_hosted` documents an `update:`
-# platform that can push a matching image from the host should that ever stop being true.
+# side of esp-hosted (v3.1.0 in 2026.12.1; it was 3.0.10 when this board was first brought
+# up) and the co-processor must run a compatible image or the link comes up and then drops
+# packets. Waveshare's own tooling ships `c6/esp_hosted-3.0.10.bin`, which is what the stock
+# co-processor firmware on this unit matched, and Wi-Fi works against the 3.1.0 host.
+# `esphome.io/components/esp32_hosted` documents an `update:` platform that can push a
+# matching image from the host should that ever stop being true.
 esp32_hosted:
   active_high: true
   variant: ESP32C6
@@ -55,11 +69,249 @@ esp32_hosted:
   d2_pin: GPIO16
   d3_pin: GPIO17
 
+# --- Bluetooth (#1152) --------------------------------------------------------------------
+# The P4 has no radio, so this runs the Bluedroid host stack here and the BLE controller on
+# the C6, over the same SDIO link as Wi-Fi. ESPHome wires that up by itself whenever
+# `esp32_hosted` is present. It only works if the C6 image has BT compiled in, which the
+# stock Waveshare image does not: on that image, BLE setup times out waiting for the C6 to
+# report its version. The `update:` entity further down replaces it with ESPHome's own image,
+# and on that one BLE comes up and the dimmer is reachable.
+esp32_ble:
+  id: ble
+  # The stack comes up at boot (the default), so ble_client below connects to the dimmer on
+  # its own with no button press.
+  enable_on_boot: true
+
+esp32_ble_tracker:
+  # Only here so ble_client has a scanner to connect through. Passive is enough to spot the
+  # dimmer's advertisement and open a connection, and the short window leaves the C6's shared
+  # antenna mostly to Wi-Fi.
+  scan_parameters:
+    active: false
+    interval: 320ms
+    window: 32ms
+    continuous: true
+
+# --- Dimmer over Bluetooth (#1152) ----------------------------------------------------------
+# This is the ONLY thing that drives the toilet light. The HA automation that used to
+# (Toilet - Screen Occupancy Lights) is gone, so the light follows occupancy whether or not
+# Wi-Fi or Home Assistant is up -- which is the whole point of #1152. command_light below is
+# called from refresh_status on every occupancy change.
+#
+# Shelly RPC over GATT, as aioshelly's rpc_device/blerpc.py speaks it: write the request
+# length (uint32, big-endian) to TX control, write the JSON request to Data, then poll RX
+# control until it holds the response length and read the response from Data. Firmware 2.x
+# accepts RPC over Bluetooth only from a BONDED client once the device is provisioned (this
+# one is), so the client pairs as soon as it connects, with Just Works pairing since
+# `io_capability` defaults to `none`. The dimmer must have "Bluetooth device control"
+# (`ble.rpc.enable`) on, and a web-UI password set (see dimmer_rpc's digest auth).
+#
+# auto_connect keeps the link up continuously, so a command goes out the moment occupancy
+# changes with no connect latency. The dimmer allows 4 concurrent BLE connections, and the
+# tracker in the preceding block goes on scanning while this one is held.
+ble_client:
+  - id: toilet_dimmer
+    mac_address: AC:EB:E6:FC:A3:26
+    auto_connect: true
+    on_connect:
+      - lambda: |-
+          ESP_LOGI("dimmer_ble", "Connected; requesting pairing (already bonded: %s)",
+                   id(toilet_dimmer)->is_paired() ? "yes" : "no");
+          esp_err_t err = id(toilet_dimmer)->pair();
+          if (err != ESP_OK)
+            ESP_LOGW("dimmer_ble", "pair() failed: %s", esp_err_to_name(err));
+          // The dimmer may have changed state (or rebooted) while we were disconnected, so
+          // forget what we last sent and let sync_light reassert the current occupancy.
+          id(dimmer_sent_valid) = false;
+          id(dimmer_busy) = false;
+      - script.execute: sync_light
+    on_disconnect:
+      - logger.log:
+          tag: dimmer_ble
+          format: Disconnected
+
+sensor:
+  # RX control: the length of the response waiting in Data, 0 while the dimmer prepares it.
+  - platform: ble_client
+    id: dimmer_rx_len
+    ble_client_id: toilet_dimmer
+    internal: true
+    type: characteristic
+    service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+    characteristic_uuid: 5f6d4f53-5f52-5043-5f72-785f63746c5f
+    update_interval: never
+    lambda: |-
+      if (x.size() < 4)
+        return NAN;
+      return (float) (((uint32_t) x[0] << 24) | ((uint32_t) x[1] << 16) |
+                      ((uint32_t) x[2] << 8) | (uint32_t) x[3]);
+    on_value:
+      - lambda: |-
+          ESP_LOGD("dimmer_ble", "RX control: response of %.0f bytes waiting", x);
+      - if:
+          condition:
+            lambda: return x > 0;
+          then:
+            - lambda: |-
+                id(dimmer_rx_expected) = (uint32_t) x;
+                id(dimmer_rx_buf).clear();
+                id(dimmer_rx_reads) = 0;
+            - component.update: dimmer_rpc_response
+          else:
+            # aioshelly polls every 100 ms for up to 5 s; 200 ms x 15 is the same budget.
+            - if:
+                condition:
+                  lambda: return id(dimmer_rx_polls) < 15;
+                then:
+                  - lambda: id(dimmer_rx_polls) += 1;
+                  - delay: 200ms
+                  - component.update: dimmer_rx_len
+                else:
+                  - logger.log:
+                      level: WARN
+                      tag: dimmer_ble
+                      format: No response after 3 s
+                  - lambda: id(dimmer_busy) = false;
+
+text_sensor:
+  # Data: the JSON response, one MTU-sized chunk per read (244 bytes at the MTU of 247 this
+  # pair negotiates). A response is read until RX control's length has arrived. Anything
+  # left unread stays queued on the dimmer, and every later RPC then reads back that same
+  # stale response instead of its own, which is how the first test failed.
+  - platform: ble_client
+    id: dimmer_rpc_response
+    ble_client_id: toilet_dimmer
+    internal: true
+    service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+    characteristic_uuid: 5f6d4f53-5f52-5043-5f64-6174615f5f5f
+    update_interval: never
+    on_value:
+      - lambda: |-
+          if (id(dimmer_rx_expected) == 0)
+            return;  // the read ESPHome makes right after discovery, with nothing pending
+          id(dimmer_rx_buf) += x;
+          id(dimmer_rx_reads) += 1;
+          auto &buf = id(dimmer_rx_buf);
+          const uint32_t want = id(dimmer_rx_expected);
+          if (buf.size() < want && !x.empty() && id(dimmer_rx_reads) < 16) {
+            id(dimmer_rpc_response).update();  // next chunk
+            return;
+          }
+          if (buf.size() < want)
+            ESP_LOGW("dimmer_ble", "Response short: %u of %u bytes after %u reads",
+                     (unsigned) buf.size(), (unsigned) want, (unsigned) id(dimmer_rx_reads));
+          ESP_LOGD("dimmer_ble", "RPC response (%u bytes, %u reads): %s", (unsigned) buf.size(),
+                   (unsigned) id(dimmer_rx_reads), buf.c_str());
+          id(dimmer_rx_expected) = 0;
+
+          // Anything that is not a 401 ends this transaction. A `result` means the light is
+          // now at dimmer_inflight_on, so record it and re-run sync_light in case occupancy
+          // changed while the RPC was in flight. A non-result, non-401 error is left for the
+          // next occupancy change or reconnect rather than retried in a tight loop.
+          // A 401 carries the challenge as a JSON string inside error.message, so its quotes
+          // arrive escaped: ...\"nonce\": \"<value>\"... A value never contains a backslash
+          // or a quote, so it runs up to the next of either.
+          if (buf.find("\"code\":401") == std::string::npos) {
+            id(dimmer_busy) = false;
+            if (buf.find("\"result\":") != std::string::npos) {
+              id(dimmer_sent_on) = id(dimmer_inflight_on);
+              id(dimmer_sent_valid) = true;
+              id(sync_light)->execute();
+            }
+            return;
+          }
+          auto field = [&buf](const char *key) -> std::string {
+            size_t p = buf.find(key);
+            if (p == std::string::npos)
+              return "";
+            p = buf.find_first_not_of("\\\": ", p + strlen(key));
+            if (p == std::string::npos)
+              return "";
+            return buf.substr(p, buf.find_first_of("\\\"", p) - p);
+          };
+          const std::string nonce = field("nonce");
+          const std::string realm = field("realm");
+          if (nonce.empty() || realm.empty()) {
+            ESP_LOGW("dimmer_ble", "401 without a usable challenge");
+            id(dimmer_busy) = false;
+            return;
+          }
+          id(dimmer_nonce) = nonce;
+          id(dimmer_realm) = realm;
+          id(dimmer_nc) = 1;
+          if (id(dimmer_auth_retries) >= 1) {
+            ESP_LOGW("dimmer_ble", "Still 401 with a fresh nonce: check toilet_dimmer_password");
+            id(dimmer_busy) = false;
+            return;
+          }
+          id(dimmer_auth_retries) += 1;
+          ESP_LOGD("dimmer_ble", "Got a digest challenge; retrying %s with auth",
+                   id(dimmer_last_method).c_str());
+          id(dimmer_rpc)->execute(id(dimmer_last_method), id(dimmer_last_params));
+
+# The co-processor's firmware, bundled into this image so the panel can flash its own C6.
+# The stock image Waveshare shipped answers Wi-Fi RPCs but times out on the system ones
+# ("Co-processor not responding" from esp32_ble, after the full 5 s RPC timeout), so it has
+# no hosted BT and no way to report its version. ESPHome publishes C6 images per esp-hosted
+# release; 3.1.0 is the one that matches the host library ESPHome 2026.12 pins (see the
+# preceding esp32_hosted note). EMBEDDED rather than `http` because IoT-Local is meant to lose internet access
+# (apps/network/network.md), so the panel must not depend on it:
+# the Device Builder downloads the image at compile time and checks the sha256, and the
+# panel never fetches anything.
+#
+# Installs by itself: on the first boot after a flash that bundles a different C6 image, the
+# panel pushes it to the C6 with no button press. That trigger only fires at boot, and a new
+# image only ever arrives with a P4 flash, which reboots anyway. The C6 writes its inactive
+# OTA slot and switches only after the image verifies, so a failed transfer leaves the old
+# image running. Wi-Fi drops for the few seconds the C6 takes to reboot, and on the one
+# install so far the P4 also took a task-watchdog reset at that moment and came back fine.
+#
+# Capped at 3 attempts, counted across reboots: a C6 that keeps refusing would otherwise be
+# re-flashed (and possibly reset the P4) on every boot. The count resets as soon as the C6
+# reports the bundled version. After 3 failures it waits for "Install" in HA.
+update:
+  - platform: esp32_hosted
+    name: Co-processor firmware
+    type: embedded
+    url: https://esphome.github.io/esp-hosted-firmware/v3.1.0/network_adapter_esp32c6.bin
+    sha256: 4ac31b47eb3bf7e239e657173dcb317433a2cc7799a4ec518aeda9856d06d614
+    id: c6_update
+    on_update_available:
+      - if:
+          condition:
+            lambda: return id(c6_update_attempts) < 3;
+          then:
+            - lambda: |-
+                id(c6_update_attempts) += 1;
+                ESP_LOGW("c6_update", "Co-processor %s -> %s, automatic attempt %u of 3",
+                         x.current_version.c_str(), x.latest_version.c_str(),
+                         (unsigned) id(c6_update_attempts));
+                // Best-effort flush before the transfer: ESPHome stores a restore global on
+                // its next poll and buffers the flash write, so a watchdog reset in the brief
+                // window before that could still lose the increment. The 3-attempt guard is
+                // the backstop against a reflash boot-loop, not this line.
+                global_preferences->sync();
+            - update.perform: c6_update
+          else:
+            - logger.log:
+                level: WARN
+                tag: c6_update
+                format: Co-processor update failed 3 times; press Install in HA to retry
+
 # Static for the same reason as slimmelezer.yaml: this sits on IoT-Local (VLAN 50) while
 # HAOS is on VLAN 30, and mDNS does not cross VLANs, so neither Home Assistant nor the
 # Device Builder can resolve `toilet-screen.local`. The address is recorded in
 # apps/network/network.md under "VLAN 50 static allocations."
+# Both reboot timeouts are turned off. .base.yaml leaves ESPHome's defaults, which reboot
+# the device when no API client (Home Assistant) connects for 15 min, or Wi-Fi stays down.
+# That would defeat #1152 -- a prolonged HA or Wi-Fi outage is exactly when the panel must
+# keep driving the light locally -- and a reboot also clears `occupied`. The Shelly configs
+# turn these off for the same reason.
+api:
+  reboot_timeout: 0s
+
 wifi:
+  reboot_timeout: 0s
   manual_ip:
     static_ip: 192.168.50.8
     gateway: 192.168.50.1
@@ -222,8 +474,223 @@ globals:
     type: bool
     restore_value: false
     initial_value: "false"
+  # Automatic co-processor update attempts, kept across reboots. See `update:`.
+  - id: c6_update_attempts
+    type: uint8_t
+    restore_value: true
+    initial_value: "0"
+
+  # Shelly RPC session state: request counter, the request being sent, and the digest
+  # challenge (nonce, realm, nonce count) the dimmer last issued. See dimmer_rpc.
+  - id: dimmer_rpc_seq
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: dimmer_request
+    type: std::string
+    restore_value: false
+  - id: dimmer_last_method
+    type: std::string
+    restore_value: false
+  - id: dimmer_last_params
+    type: std::string
+    restore_value: false
+  - id: dimmer_nonce
+    type: std::string
+    restore_value: false
+  - id: dimmer_realm
+    type: std::string
+    restore_value: false
+  - id: dimmer_nc
+    type: uint32_t
+    restore_value: false
+    initial_value: "1"
+  - id: dimmer_auth_retries
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
+
+  # Light-command state machine (see command_light / sync_light). want = the state occupancy
+  # asks for; have_want = an occupancy event has set it at least once (so a bare reconnect
+  # before any occupancy asserts nothing); busy = an RPC is in flight; inflight = the value
+  # that RPC is sending; sent/sent_valid = the last value the dimmer confirmed with a result.
+  - id: dimmer_want_on
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_have_want
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_busy
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_inflight_on
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_sent_on
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: dimmer_sent_valid
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  # The response being reassembled from Data reads, and the length RX control announced.
+  - id: dimmer_rx_buf
+    type: std::string
+    restore_value: false
+  - id: dimmer_rx_expected
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: dimmer_rx_reads
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
+
+  # RX control polls for the RPC in flight. See the dimmer_rx_len sensor.
+  - id: dimmer_rx_polls
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
 
 script:
+  # Occupied -> light on at 100%, vacant -> off, both with a 1 s fade. This replaces the HA
+  # automation, so the numbers match what it used to send (brightness_pct 100, transition 1).
+  # Resets the auth-retry budget first, so a rotated nonce is re-challenged rather than
+  # counted as a failure. If the BLE link happens to be down the command is logged and
+  # dropped, to be retried on the next occupancy change.
+  - id: command_light
+    parameters:
+      # Not named `on`, because YAML reads on/off/yes/no as booleans; the parameter and the
+      # args at the call sites must avoid those words.
+      want_on: bool
+    then:
+      # Record the desired state and hand off to sync_light. refresh_status may call this
+      # again before the Bluetooth round-trip finishes, so the two steps are split: this one
+      # only updates the target, sync_light owns the single in-flight RPC.
+      - lambda: |-
+          id(dimmer_want_on) = want_on;
+          id(dimmer_have_want) = true;
+      - script.execute: sync_light
+
+  # Sends a single light command only when there is a target, the link is up, nothing is in
+  # flight, and the target differs from what was last confirmed sent. That guard is what
+  # keeps the transaction atomic: a second occupancy change while an RPC is pending does not
+  # start a competing request (which would clobber the shared dimmer_last_* / dimmer_rx_*
+  # state and let a 401 retry resend the wrong call); it waits, and the completion handlers
+  # re-run sync_light. It also means a missed change during a disconnect is reasserted from
+  # on_connect rather than lost.
+  - id: sync_light
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(dimmer_have_want) && !id(dimmer_busy) &&
+                     id(toilet_dimmer)->connected() &&
+                     (!id(dimmer_sent_valid) || id(dimmer_want_on) != id(dimmer_sent_on));
+          then:
+            - lambda: |-
+                id(dimmer_busy) = true;
+                id(dimmer_inflight_on) = id(dimmer_want_on);
+                id(dimmer_auth_retries) = 0;
+            - script.execute:
+                id: dimmer_rpc
+                method: Light.Set
+                params: !lambda |-
+                  return id(dimmer_inflight_on)
+                    ? "{\"id\":0,\"on\":true,\"brightness\":100,\"transition_duration\":1}"
+                    : "{\"id\":0,\"on\":false,\"transition_duration\":1}";
+
+  # One Shelly RPC over Bluetooth. Write the length to TX control and the request to Data,
+  # then poll RX control. This uses ble_write, not a lambda on get_characteristic(), because
+  # ESPHome frees its service cache once discovery completes, so a later lookup always
+  # returns nullptr, while ble_write resolves its handle at discovery. It also picks the
+  # write type the characteristic allows and waits for each write to be acknowledged.
+  - id: dimmer_rpc
+    mode: queued
+    parameters:
+      method: string
+      params: string
+    then:
+      # Builds the frame. With a nonce from an earlier 401 it carries Shelly's digest auth,
+      # exactly as aioshelly's rpc_device/wsrpc.py computes it:
+      #   ha1      = sha256("<user>:<realm>:<password>"), the user being `admin`
+      #   ha2      = sha256("dummy_method:dummy_uri")
+      #   response = sha256("<ha1>:<nonce>:<nc>:<cnonce>:auth:<ha2>")
+      # The first command after boot has no nonce yet, so it draws a 401 that supplies one
+      # and is retried once from the response handler; later commands reuse that nonce.
+      - lambda: |-
+          auto hex_sha256 = [](const std::string &in) {
+            sha256::SHA256 h;
+            h.init();
+            h.add(in);
+            h.calculate();
+            char out[65];
+            h.get_hex(out);
+            return std::string(out);
+          };
+          id(dimmer_last_method) = method;
+          id(dimmer_last_params) = params;
+          std::string req = "{\"id\":" + to_string(++id(dimmer_rpc_seq)) +
+                            ",\"src\":\"toilet-screen\",\"method\":\"" + method + "\"";
+          if (!params.empty())
+            req += ",\"params\":" + params;
+          if (!id(dimmer_nonce).empty()) {
+            char cnonce[17];
+            snprintf(cnonce, sizeof(cnonce), "%08" PRIx32 "%08" PRIx32, random_uint32(), random_uint32());
+            const std::string ha1 = hex_sha256("admin:" + id(dimmer_realm) + ":" + "${dimmer_password}");
+            const std::string ha2 = hex_sha256("dummy_method:dummy_uri");
+            const std::string nc = to_string(id(dimmer_nc)++);
+            const std::string response =
+                hex_sha256(ha1 + ":" + id(dimmer_nonce) + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+            req += ",\"auth\":{\"realm\":\"" + id(dimmer_realm) + "\",\"username\":\"admin\",\"nonce\":\"" +
+                   id(dimmer_nonce) + "\",\"nc\":" + nc + ",\"cnonce\":\"" + cnonce +
+                   "\",\"response\":\"" + response + "\",\"algorithm\":\"SHA-256\"}";
+          }
+          req += "}";
+          id(dimmer_request) = req;
+      - lambda: id(dimmer_rx_polls) = 0;
+      - if:
+          condition:
+            lambda: return id(toilet_dimmer)->connected();
+          then:
+            - ble_client.ble_write:
+                id: toilet_dimmer
+                service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+                characteristic_uuid: 5f6d4f53-5f52-5043-5f74-785f63746c5f
+                value: !lambda |-
+                  const uint32_t n = id(dimmer_request).size();
+                  return std::vector<uint8_t>{(uint8_t) (n >> 24), (uint8_t) (n >> 16),
+                                              (uint8_t) (n >> 8), (uint8_t) n};
+            - ble_client.ble_write:
+                id: toilet_dimmer
+                service_uuid: 5f6d4f53-5f52-5043-5f53-56435f49445f
+                characteristic_uuid: 5f6d4f53-5f52-5043-5f64-6174615f5f5f
+                value: !lambda |-
+                  const auto &req = id(dimmer_request);
+                  return std::vector<uint8_t>(req.begin(), req.end());
+            - lambda: |-
+                // The auth object is left out of the log: it is replayable until the nonce
+                // rotates.
+                ESP_LOGD("dimmer_ble", "Sent %s (%u bytes, paired: %s, auth: %s)", method.c_str(),
+                         (unsigned) id(dimmer_request).size(),
+                         id(toilet_dimmer)->is_paired() ? "yes" : "no",
+                         id(dimmer_nonce).empty() ? "no" : "yes");
+            - delay: 300ms
+            - component.update: dimmer_rx_len
+          else:
+            - logger.log:
+                level: WARN
+                tag: dimmer_ble
+                format: Light command skipped, dimmer not connected over BLE
+            - lambda: id(dimmer_busy) = false;
+
   # Plays the theme for as long as the room is occupied. `mode: restart` so a quick
   # vacant/occupied cycle cannot leave two loops running.
   - id: theme_loop
@@ -263,6 +730,9 @@ script:
                 id: main_page
                 bg_color: 0x140B22
             - script.execute: theme_loop
+            - script.execute:
+                id: command_light
+                want_on: true
           else:
             # Mute BEFORE stopping: the codec silences itself cleanly, whereas cutting the
             # stream first leaves the tail of the buffer to end abruptly.
@@ -280,6 +750,9 @@ script:
             - lvgl.obj.update:
                 id: main_page
                 bg_color: 0x090615
+            - script.execute:
+                id: command_light
+                want_on: false
 
 interval:
   # Spark animation. Positions and frames go straight through the LVGL 9.6 C API rather than

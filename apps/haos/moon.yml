@@ -36,6 +36,7 @@ tasks:
       wifi_ssid: "placeholder"
       wifi_password: "placeholder"
       api_encryption_key: "$(openssl rand -base64 32)"
+      toilet_dimmer_password: "placeholder"
       EOF
       uv run esphome compile build/esphome/slimmelezer.yaml
       uv run esphome compile build/esphome/growatt.yaml
