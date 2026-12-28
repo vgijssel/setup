@@ -7,6 +7,14 @@ packages:
 
 esphome:
   name: ${device_name}
+  on_boot:
+    # After setup, so the update entity has asked the C6 for its version. Once it reports
+    # the bundled image, the automatic-update budget is restored for the next bundle.
+    - priority: -100
+      then:
+        - lambda: |-
+            if (id(c6_update).state == update::UPDATE_STATE_NO_UPDATE && id(c6_update_attempts) != 0)
+              id(c6_update_attempts) = 0;
 
 # The ESP32-P4 has no radio of its own and no Arduino support, so this is an ESP-IDF build
 # with the Wi-Fi coming off an onboard ESP32-C6 over SDIO (see `esp32_hosted` below).
@@ -36,14 +44,27 @@ logger:
   # The onboard CH343 USB-UART bridge is wired to UART0, so this is what `esphome logs`
   # reads over the USB-C port.
   hardware_uart: UART0
+  # TEMPORARY, for the Bluetooth bring-up below (#1152). esp32_ble reports the
+  # co-processor's firmware version at DEBUG, which the base INFO level compiles out. The
+  # chattiest tags are held at INFO so the log stays readable. Drop back to the base level
+  # once hosted BLE is confirmed.
+  level: DEBUG
+  logs:
+    sensor: INFO
+    text_sensor: INFO
+    debug: INFO
+    switch: INFO
+    lvgl: INFO
+    esp32_ble_tracker: INFO
 
 # --- Network -------------------------------------------------------------------------
 # Wi-Fi is provided by an onboard ESP32-C6 reached over 4-bit SDIO. ESPHome pins the host
-# side of esp-hosted (v3.0.10 as of 2026.12) and the co-processor must run the matching
-# image or the link comes up and then drops packets. Waveshare's own tooling ships
-# `c6/esp_hosted-3.0.10.bin`, and the stock co-processor firmware on this unit matched, so
-# no reflash was needed. `esphome.io/components/esp32_hosted` documents an `update:`
-# platform that can push a matching image from the host should that ever stop being true.
+# side of esp-hosted (v3.1.0 in 2026.12.1; it was 3.0.10 when this board was first brought
+# up) and the co-processor must run a compatible image or the link comes up and then drops
+# packets. Waveshare's own tooling ships `c6/esp_hosted-3.0.10.bin`, which is what the stock
+# co-processor firmware on this unit matched, and Wi-Fi works against the 3.1.0 host.
+# `esphome.io/components/esp32_hosted` documents an `update:` platform that can push a
+# matching image from the host should that ever stop being true.
 esp32_hosted:
   active_high: true
   variant: ESP32C6
@@ -54,6 +75,110 @@ esp32_hosted:
   d1_pin: GPIO15
   d2_pin: GPIO16
   d3_pin: GPIO17
+
+# --- Bluetooth (bring-up for #1152) -------------------------------------------------------
+# The P4 has no radio, so this runs the Bluedroid host stack here and the BLE controller on
+# the C6, over the same SDIO link as Wi-Fi. ESPHome wires that up by itself whenever
+# `esp32_hosted` is present. It only works if the C6 image has BT compiled in, which the
+# stock Waveshare image does not: on that image, BLE setup times out waiting for the C6 to
+# report its version. The `update:` entity further down replaces it with ESPHome's own image, and on
+# that one BLE comes up and hears roughly 60 advertisements a second.
+#
+# ACTIVE scanning: a passive scan never sees scan responses, and with passive scanning the
+# first test heard 568 advertisements in 9 s but no Shelly at all. Active scanning sends a
+# scan request to each advertiser, which is the only thing this transmits. The C6
+# time-slices one antenna between Wi-Fi and BLE, so the window is kept at a tenth of the
+# interval to leave Wi-Fi the rest.
+esp32_ble:
+  id: ble
+  # Starts at boot. It was briefly off, so that a failed bring-up could be watched over an
+  # API log session: setup runs before Wi-Fi is up, so the line naming WHICH step failed is
+  # otherwise only on the USB serial log. If BLE ever stops coming up, set this false again
+  # and add a template button running `ble.enable:`, then press it with `esphome logs`
+  # attached to see which step fails.
+  enable_on_boot: true
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+    interval: 320ms
+    window: 32ms
+    continuous: true
+  # Matched two ways, because it is not yet known how the Gen4 dimmer advertises:
+  #  - 0x0BA9, Allterco (Shelly)'s Bluetooth SIG company id, in the advertisement or in the
+  #    scan response;
+  #  - the AC:EB:E6 OUI of the dimmer's Wi-Fi MAC (ac:eb:e6:fc:a3:24), which also catches an
+  #    advertisement that carries no manufacturer data at all.
+  # MEASURED 2026-12-28 with active scanning: the toilet dimmer advertises as
+  # AC:EB:E6:FC:A3:26 (Wi-Fi MAC + 2), name 'ShellyDimmerG4-ACEBE6FCA324', company id 0x0BA9,
+  # at -54 dBm from the panel. Its Bluetooth had to be enabled on the dimmer first.
+  # Logged once per address per minute; every Shelly in the house advertises several times
+  # a second. The address it prints is the one the next step needs.
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            id(ble_adverts_seen) += 1;
+            static const auto SHELLY = esp32_ble_tracker::ESPBTUUID::from_uint16(0x0BA9);
+            const uint64_t addr = x.address_uint64();
+            bool shelly_id = false;
+            for (auto &md : x.get_manufacturer_datas())
+              shelly_id |= md.uuid == SHELLY;
+            const bool shelly_oui = (addr >> 24) == 0xACEBE6;
+            if (!shelly_id && !shelly_oui)
+              return;
+            static std::map<uint64_t, uint32_t> last_logged;
+            const uint32_t now = millis();
+            auto it = last_logged.find(addr);
+            if (it != last_logged.end() && now - it->second < 60000)
+              return;
+            last_logged[addr] = now;
+            ESP_LOGI("ble_check", "Shelly? %s rssi=%d name='%s' company_id=%s oui=%s",
+                     x.address_str().c_str(), x.get_rssi(), x.get_name().c_str(),
+                     shelly_id ? "0BA9" : "-", shelly_oui ? "AC:EB:E6" : "-");
+
+# The co-processor's firmware, bundled into this image so the panel can flash its own C6.
+# The stock image Waveshare shipped answers Wi-Fi RPCs but times out on the system ones
+# ("Co-processor not responding" from esp32_ble, after the full 5 s RPC timeout), so it has
+# no hosted BT and no way to report its version. ESPHome publishes C6 images per esp-hosted
+# release; 3.1.0 is the one that matches the host library ESPHome 2026.12 pins (see the
+# preceding esp32_hosted note). EMBEDDED rather than `http` because IoT-Local is meant to lose internet access
+# (apps/network/network.md), so the panel must not depend on it:
+# the Device Builder downloads the image at compile time and checks the sha256, and the
+# panel never fetches anything.
+#
+# Installs by itself: on the first boot after a flash that bundles a different C6 image, the
+# panel pushes it to the C6 with no button press. That trigger only fires at boot, and a new
+# image only ever arrives with a P4 flash, which reboots anyway. The C6 writes its inactive
+# OTA slot and switches only after the image verifies, so a failed transfer leaves the old
+# image running. Wi-Fi drops for the few seconds the C6 takes to reboot, and on the one
+# install so far the P4 also took a task-watchdog reset at that moment and came back fine.
+#
+# Capped at 3 attempts, counted across reboots: a C6 that keeps refusing would otherwise be
+# re-flashed (and possibly reset the P4) on every boot. The count resets as soon as the C6
+# reports the bundled version. After 3 failures it waits for "Install" in HA.
+update:
+  - platform: esp32_hosted
+    name: Co-processor firmware
+    type: embedded
+    url: https://esphome.github.io/esp-hosted-firmware/v3.1.0/network_adapter_esp32c6.bin
+    sha256: 4ac31b47eb3bf7e239e657173dcb317433a2cc7799a4ec518aeda9856d06d614
+    id: c6_update
+    on_update_available:
+      - if:
+          condition:
+            lambda: return id(c6_update_attempts) < 3;
+          then:
+            - lambda: |-
+                id(c6_update_attempts) += 1;
+                ESP_LOGW("c6_update", "Co-processor %s -> %s, automatic attempt %u of 3",
+                         x.current_version.c_str(), x.latest_version.c_str(),
+                         (unsigned) id(c6_update_attempts));
+            - update.perform: c6_update
+          else:
+            - logger.log:
+                level: WARN
+                tag: c6_update
+                format: Co-processor update failed 3 times; press Install in HA to retry
 
 # Static for the same reason as slimmelezer.yaml: this sits on IoT-Local (VLAN 50) while
 # HAOS is on VLAN 30, and mDNS does not cross VLANs, so neither Home Assistant nor the
@@ -222,6 +347,26 @@ globals:
     type: bool
     restore_value: false
     initial_value: "false"
+  # Advertisements of any kind heard since boot (#1152 bring-up). Rising = BLE scanning
+  # works; stuck at 0 with no "BT controller init failed" in the log = scanning never started.
+  # Automatic co-processor update attempts, kept across reboots. See `update:`.
+  - id: c6_update_attempts
+    type: uint8_t
+    restore_value: true
+    initial_value: "0"
+
+  - id: ble_adverts_seen
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+
+sensor:
+  - platform: template
+    name: BLE advertisements seen
+    lambda: return id(ble_adverts_seen);
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: 30s
 
 script:
   # Plays the theme for as long as the room is occupied. `mode: restart` so a quick
