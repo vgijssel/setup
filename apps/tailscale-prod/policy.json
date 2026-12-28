@@ -1,0 +1,33 @@
+{
+  "groups": {
+    "group:admin": ["mvgijssel@github"]
+  },
+  "tagOwners": {
+    "tag:pikvm": ["autogroup:admin"]
+  },
+  "grants": [
+    {
+      "src": ["autogroup:member"],
+      "dst": ["autogroup:self"],
+      "ip": ["*"]
+    },
+    {
+      "src": ["autogroup:member"],
+      "dst": ["autogroup:internet"],
+      "ip": ["*"]
+    },
+    {
+      "src": ["group:admin"],
+      "dst": ["tag:pikvm"],
+      "ip": ["tcp:22", "tcp:443"]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["group:admin"],
+      "dst": ["tag:pikvm"],
+      "users": ["root"]
+    }
+  ]
+}
