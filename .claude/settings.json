@@ -1,5 +1,6 @@
 {
   "enabledPlugins": {
-    "agent-skills@addy-agent-skills": true
+    "agent-skills@addy-agent-skills": true,
+    "adr-kit@rvdbreemen-adr-kit": true
   }
 }
