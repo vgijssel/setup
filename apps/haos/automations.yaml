@@ -12,13 +12,14 @@
     # media_player.toilet_toilet_screen_toilet_speaker.
     player: media_player.toilet_screen_toilet_speaker
     station: NPO Radio 2
-    # Every other Music Assistant player. Anything named after the toilet player is left out:
-    # Music Assistant has been seen to import its own toilet player back from Home
-    # Assistant as a `_2` duplicate, which would mirror the toilet's own state.
+    # Every other Music Assistant player. Any id that starts with the toilet player's is left
+    # out, because Music Assistant has been seen to import its own toilet player back from
+    # Home Assistant as a `_2` duplicate that mirrors the toilet's state. `match` is anchored
+    # at the start; the dots it reads as wildcards are harmless here.
     others: >-
       {{ integration_entities('music_assistant')
          | select('match', 'media_player\.')
-         | reject('match', player | regex_escape)
+         | reject('match', player)
          | list }}
     # The group to join: the leader of the first other player that is playing. Home
     # Assistant lists a group's leader first in group_members.
