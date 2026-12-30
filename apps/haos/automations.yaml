@@ -1,1 +1,103 @@
-[]
+- id: toilet_screen_occupancy_radio
+  alias: Toilet - Screen Occupancy Radio
+  description: >-
+    While the toilet screen's Occupied switch is on, play music on the toilet speaker through
+    Music Assistant. If something is already playing elsewhere in the house, the toilet joins
+    that group; otherwise it plays NPO Radio 2 (which carries the Top 2000) on its own. On
+    vacancy the toilet leaves any group before it stops, so leaving the room never stops
+    the music in other rooms. The panel mutes its codec on vacancy by itself.
+  variables:
+    # The Music Assistant player for the panel (platform music_assistant). Music Assistant
+    # reaches it over Sendspin, which is what keeps a group in sync. NOT the ESPHome
+    # media_player.toilet_toilet_screen_toilet_speaker.
+    player: media_player.toilet_screen_toilet_speaker
+    station: NPO Radio 2
+    # Every other Music Assistant player. Any id that starts with the toilet player's is left
+    # out, because Music Assistant has been seen to import its own toilet player back from
+    # Home Assistant as a `_2` duplicate that mirrors the toilet's state. `match` is anchored
+    # at the start; the dots it reads as wildcards are harmless here.
+    others: >-
+      {{ integration_entities('music_assistant')
+         | select('match', 'media_player\.')
+         | reject('match', player)
+         | list }}
+    # The group to join: the leader of the first other player that is playing. Home
+    # Assistant lists a group's leader first in group_members.
+    join_leader: >-
+      {% set ns = namespace(leader='') %}
+      {% for e in others if ns.leader == '' and is_state(e, 'playing') %}
+        {% set members = state_attr(e, 'group_members') or [] %}
+        {% set ns.leader = members[0] if members | count > 0 and members[0] != player else e %}
+      {% endfor %}
+      {{ ns.leader }}
+    # Whether the toilet is currently part of a group with any other player.
+    toilet_grouped: "{{ (state_attr(player, 'group_members') or []) | count > 1 }}"
+  triggers:
+  - trigger: state
+    entity_id: switch.toilet_toilet_screen_occupied
+    from: 'off'
+    to: 'on'
+    id: occupied
+  - trigger: state
+    entity_id: switch.toilet_toilet_screen_occupied
+    from: 'on'
+    to: 'off'
+    id: vacant
+  conditions: []
+  actions:
+  - choose:
+    # Scenario 2: music is playing elsewhere, so join that group.
+    - conditions:
+      - condition: trigger
+        id: occupied
+      - condition: template
+        value_template: "{{ join_leader != '' }}"
+      sequence:
+      - action: media_player.join
+        target:
+          entity_id: '{{ join_leader }}'
+        data:
+          group_members:
+          - '{{ player }}'
+    # Scenario 1: nothing is playing in the house, so play the radio on the toilet alone.
+    - conditions:
+      - condition: trigger
+        id: occupied
+      sequence:
+      - action: music_assistant.play_media
+        target:
+          entity_id: '{{ player }}'
+        data:
+          media_id: '{{ station }}'
+          media_type: radio
+          enqueue: replace
+    # Vacant and grouped: leave the group first, so the stop cannot reach the other rooms.
+    - conditions:
+      - condition: trigger
+        id: vacant
+      - condition: template
+        value_template: '{{ toilet_grouped }}'
+      sequence:
+      - action: media_player.unjoin
+        target:
+          entity_id: '{{ player }}'
+      - wait_template: "{{ (state_attr(player, 'group_members') or []) | count <= 1 }}"
+        timeout: 00:00:10
+        continue_on_timeout: false
+      - if:
+        - condition: template
+          value_template: "{{ is_state(player, 'playing') }}"
+        then:
+        - action: media_player.media_stop
+          target:
+            entity_id: '{{ player }}'
+    # Vacant and alone: stopping the toilet affects no other room.
+    - conditions:
+      - condition: trigger
+        id: vacant
+      sequence:
+      - action: media_player.media_stop
+        target:
+          entity_id: '{{ player }}'
+  # A quick vacant/occupied flip must end in the state of the last change, not queue both.
+  mode: restart
