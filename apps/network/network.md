@@ -101,7 +101,7 @@ here:
 | 22 | Access | `192.168.22.0/24` | yes | yes | **internet (DNAT)** | `access` guest cluster (Octelium, Cordium) |
 | 30 | Automation | `192.168.30.0/24` | yes | n/a | Trusted only | **Home Assistant (HAOS)** `.30` |
 | 40 | Trusted | `192.168.40.0/24` | yes | yes | — | MacBook, iPhone |
-| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`, **slimmelezer** `.4`, **dining-table-shelly** `.5`, **growatt** `.6`, **garage-shelly** `.7`), WiCAN Pro |
+| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`, **slimmelezer** `.4`, **dining-table-shelly** `.5`, **growatt** `.6`, **garage-shelly** `.7`, **toilet-screen** `.8`, **garden-plug** `.9`), WiCAN Pro |
 | 60 | IoT-Cloud | `192.168.60.0/24` | yes | **isolated** | no | dishwasher, washing machine, car charger |
 | 70 | Media | `192.168.70.0/24` | yes | **yes** | Trusted + Automation | TV, Sonos |
 | 80 | Shared Services (DMZ) | `192.168.80.0/24` | yes | yes | Trusted + Media + mesh ingress | Plex / Jellyfin media cluster |
@@ -183,6 +183,7 @@ bridged; never run two DHCP servers on one L2):
   | `192.168.50.6` | `growatt` (solar inverter dongle, `apps/haos/esphome/growatt.yaml`) |
   | `192.168.50.7` | `garage-shelly` (Shelly gen 2, `apps/haos/esphome/garage-shelly.yaml`) |
   | `192.168.50.8` | `toilet-screen` (ESP32-P4 touchscreen panel, `apps/haos/esphome/toilet_screen.yaml`) |
+  | `192.168.50.9` | `garden-plug` (smart plug in the garden) |
 
   **This table has drifted from reality once already, so read it as a record and not as an
   authority.** `dining-table-shelly` held `.5` while the table still advertised `.5` as the
@@ -192,8 +193,9 @@ bridged; never run two DHCP servers on one L2):
   such devices may exist. **Confirm an address is dead before assigning it** — a ping from
   HAOS is enough, since VLAN 50 is client-isolated and does not answer from Trusted.
 
-  Next free static is `.9`. **The toilet screen was moved off `.7`, which is this table's
-  warning coming true a second time.** `.7` was reserved for the panel before being confirmed
+  Next free static is `.10`. `.9` went to `garden-plug` on 2026-12-30 after a probe from HAOS
+  found neither a ping reply nor an open ESPHome API port there. **The toilet screen was moved
+  off `.7`, which is this table's warning coming true a second time.** `.7` was reserved for the panel before being confirmed
   dead, exactly as the preceding paragraph forbids, and `garage-shelly` was then allocated it. The
   clash was caught by scanning VLAN 50 for the ESPHome API port rather than by a ping, which is
   the better check here: `.7` answers a TCP handshake naming itself `garage-shelly`, whereas a
