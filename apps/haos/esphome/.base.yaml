@@ -34,8 +34,14 @@ wifi:
 
 captive_portal:
 
-# From https://community.home-assistant.io/t/shelly-plus-1-esphome-bletracker/363549/38
-# Setup a button in home assistant to reboot the shelly into safe mode
+# Reboot buttons in Home Assistant, on every device that includes this file. The safe-mode one
+# is from https://community.home-assistant.io/t/shelly-plus-1-esphome-bletracker/363549/38
 button:
+  # RECOVERY ONLY. Reboots into safe mode, where only Wi-Fi and OTA run (no API, no display,
+  # nothing the config adds) until the next reboot or an OTA upload. For a plain reboot use
+  # the restart button below.
   - platform: safe_mode
     name: "${entity_id}_safe_mode_restart"
+  # A normal reboot into the configured firmware.
+  - platform: restart
+    name: "${entity_id}_restart"
