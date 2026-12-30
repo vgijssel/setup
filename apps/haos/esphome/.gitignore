@@ -8,5 +8,3 @@
 # into the animation lambda in toilet_screen.yaml; the copy in that file is the real one.
 # Checking both in would invite them to disagree, so diff them after regenerating instead.
 /toilet_screen/sparkle_frames.txt
-# Intermediate: make_music.sh encodes it to FLAC and deletes it.
-/toilet_screen/hedwig-theme.wav

@@ -19,6 +19,10 @@ esphome:
         - lambda: |-
             if (id(c6_update).state == update::UPDATE_STATE_NO_UPDATE && id(c6_update_attempts) != 0)
               id(c6_update_attempts) = 0;
+        # The room starts vacant (`occupied` is not restored), so the codec starts muted, as
+        # refresh_status would leave it; otherwise a stream arriving before the first
+        # occupancy change would play into an empty room.
+        - audio_dac.mute_on: es8311_dac
 
 # The ESP32-P4 has no radio of its own and no Arduino support, so this is an ESP-IDF build
 # with the Wi-Fi coming off an onboard ESP32-C6 over SDIO (see `esp32_hosted` below).
@@ -40,7 +44,8 @@ esp32:
     # and they only exist to free internal RAM this config is not short of.
     sdkconfig_options: {}
 
-# Holds the 720x720x16bpp framebuffer, LVGL's draw buffer and the audio decode buffer.
+# Holds the 720x720x16bpp framebuffer, LVGL's draw buffer, and the audio stream and decode
+# buffers.
 psram:
   speed: 200MHz
 
@@ -373,10 +378,26 @@ touchscreen:
     i2c_id: bus_a
     display: main_display
 
-# --- Audio ---------------------------------------------------------------------------
+# --- Audio (#1148) --------------------------------------------------------------------
 # Playback only. The ES7210 and the two onboard microphones are left unconfigured: sharing
 # a single I2S bus between capture and playback is a known upstream problem on the P4, and
 # nothing here needs a microphone.
+#
+# The panel has no music of its own. Home Assistant starts and stops it on occupancy (the
+# `Toilet - Screen Occupancy Radio` automation), through Music Assistant, which reaches the
+# panel as a Sendspin player so it can play in sync with the other rooms. See media_player.
+#
+#   media pipeline         sendspin / HTTP source -> media_resampler        -+
+#                                                                            +-> mixer -> I2S
+#   announcement pipeline  HTTP source            -> announcement_resampler -+
+#
+# The whole chain runs at 48 kHz, the rate Sendspin streams at, so music is never
+# resampled; the resamplers only engage for whatever else Home Assistant sends. 48 kHz mono
+# 16-bit is 96 kB/s, some hundreds of times less than the PSRAM traffic of the framebuffer
+# the LVGL animation shares that bus with. Mono because the NS4150B drives a single speaker.
+# HTTP sources are downmixed by Home Assistant's proxy, which honours the pipeline's
+# num_channels; a stereo Sendspin stream is not downmixed but loses its right channel in the
+# mixer.
 i2s_audio:
   - id: i2s_out
     i2s_mclk_pin: GPIO13
@@ -388,7 +409,7 @@ audio_dac:
     id: es8311_dac
     i2c_id: bus_a
     address: 0x18
-    sample_rate: 16000
+    sample_rate: 48000
     bits_per_sample: 16bit
     use_mclk: true
     use_microphone: false
@@ -399,7 +420,7 @@ speaker:
     i2s_audio_id: i2s_out
     dac_type: external
     i2s_dout_pin: GPIO9
-    sample_rate: 16000
+    sample_rate: 48000
     bits_per_sample: 16bit
     channel: mono
     audio_dac: es8311_dac
@@ -408,13 +429,35 @@ speaker:
     # boot. Permitted because this bus carries only the speaker; costs ~5 kB of internal RAM.
     keep_alive: true
 
+  # A speaker_source media player needs one speaker per pipeline, so both feed a mixer, which
+  # also lets an announcement play over the radio instead of interrupting it.
+  - platform: mixer
+    id: toilet_mixer
+    output_speaker: toilet_speaker
+    task_stack_in_psram: true
+    source_speakers:
+      - id: media_mixing_input
+        timeout: never
+      - id: announcement_mixing_input
+        timeout: never
+
+  - platform: resampler
+    id: media_resampler
+    output_speaker: media_mixing_input
+    task_stack_in_psram: true
+
+  - platform: resampler
+    id: announcement_resampler
+    output_speaker: announcement_mixing_input
+    task_stack_in_psram: true
+
 switch:
   # The NS4150B amplifier, held ON for the whole session. Switching its shutdown pin around
   # playback was tried and reverted: enabling or disabling a class-D amp ramps its output
   # common mode, and that transient is an audible pop on every occupancy change. Muting
   # upstream cannot suppress it, because the amp makes the noise itself. Playback is gated at
-  # the codec instead, see the theme_loop script. The cost is a faint idle hiss, which a
-  # loaded speaker largely absorbs.
+  # the codec instead, see refresh_status. The cost is a faint idle hiss, which a loaded
+  # speaker largely absorbs.
   - platform: gpio
     id: speaker_amp
     name: Speaker amplifier
@@ -434,29 +477,53 @@ switch:
       - lambda: id(occupied) = false;
       - script.execute: refresh_status
 
-# A 60.48 s loop of "Hedwig's Theme" on a synthesised celesta, with a string bed and a
-# plucked bass under the second and third pass. Not a recording: toilet_screen/make_music.py
-# builds it by additive synthesis from a note list, so no third-party sound recording is
-# redistributed here. The COMPOSITION is still John Williams, 2001, and in copyright -- see
-# that file's docstring, which is blunt about the fact that this is a worse licensing
-# position than the CC0 ambient track it replaced and is only defensible for a fixture in a
-# private house.
+# Two players, both named "Toilet speaker" in Music Assistant's eyes:
 #
-# Rendered directly at 16 kHz mono 16-bit, the speaker's own format, so ESPHome never
-# resamples at playback time. It is also EXACTLY periodic -- the hall reverb's tail is
-# wrapped back onto the head rather than faded out -- which is what lets theme_loop below
-# re-trigger it on a plain delay with no seam. Regenerate with
-# toilet_screen/make_music.sh.
+# - The Sendspin player. sendspin: below advertises the panel over mDNS; Music Assistant's
+#   Sendspin provider discovers it and streams to it as a member of a synchronised group,
+#   which is what keeps the toilet in time with the rest of the house. No pairing code: the
+#   panel accepts any server on the LAN, as every other ESPHome speaker here does.
+# - The HA media_player below, for anything Home Assistant itself plays (TTS, a URL from a
+#   dashboard). Its two audio_http sources take those URLs; each pipeline needs its own.
+#
+# Occupancy only gates the codec (refresh_status). Starting and stopping the music is Home
+# Assistant's job, and the panel does not stop a stream itself on vacancy: with Sendspin a
+# local stop can reach the whole group, so leaving the room would silence every room.
+sendspin:
+  id: sendspin_hub
+  task_stack_in_psram: true
+
+media_source:
+  - platform: sendspin
+    id: sendspin_source
+    task_stack_in_psram: true
+  - platform: audio_http
+    id: media_http_source
+    task_stack_in_psram: true
+  - platform: audio_http
+    id: announcement_http_source
+    task_stack_in_psram: true
+
 media_player:
-  - platform: speaker
+  - platform: speaker_source
     id: toilet_media
     name: Toilet speaker
-    announcement_pipeline:
-      speaker: toilet_speaker
     volume_initial: 0.7
-    files:
-      - id: hedwig_theme
-        file: toilet_screen/hedwig-theme.flac
+    media_pipeline:
+      speaker: media_resampler
+      sources:
+        - sendspin_source
+        - media_http_source
+      format: FLAC
+      sample_rate: 48000
+      num_channels: 1
+    announcement_pipeline:
+      speaker: announcement_resampler
+      sources:
+        - announcement_http_source
+      format: FLAC
+      sample_rate: 48000
+      num_channels: 1
 
 # --- Drifting sparks ---------------------------------------------------------------------
 # 128 sprites: four shapes (a gold glint, a moon-silver star, an amber ember and a violet
@@ -691,26 +758,6 @@ script:
                 format: Light command skipped, dimmer not connected over BLE
             - lambda: id(dimmer_busy) = false;
 
-  # Plays the theme for as long as the room is occupied. `mode: restart` so a quick
-  # vacant/occupied cycle cannot leave two loops running.
-  - id: theme_loop
-    mode: restart
-    then:
-      # Unmuting the codec is silent; enabling the amplifier is not. See the switch declaration.
-      - audio_dac.mute_off: es8311_dac
-      - while:
-          condition:
-            lambda: return id(occupied);
-          then:
-            - media_player.speaker.play_on_device_media_file:
-                media_file: hedwig_theme
-                announcement: true
-            # EXACTLY the clip length, printed by make_music.sh. Short by a hair and the
-            # next pass starts over the tail of this one; long by a hair and there is a
-            # silence at the loop point. The clip itself is periodic, so matching this
-            # makes the theme genuinely continuous rather than merely repeated.
-            - delay: 60480ms
-
   - id: refresh_status
     then:
       - if:
@@ -729,17 +776,17 @@ script:
             - lvgl.obj.update:
                 id: main_page
                 bg_color: 0x140B22
-            - script.execute: theme_loop
+            # Unmuting the codec is silent; enabling the amplifier is not. See the switch
+            # declaration. The music itself is started by Home Assistant, see media_player.
+            - audio_dac.mute_off: es8311_dac
             - script.execute:
                 id: command_light
                 want_on: true
           else:
-            # Mute BEFORE stopping: the codec silences itself cleanly, whereas cutting the
-            # stream first leaves the tail of the buffer to end abruptly.
+            # Silence at once, without waiting for Home Assistant to stop the stream, and
+            # cleanly: the codec mutes itself without a click, whereas cutting the stream
+            # leaves the tail of the buffer to end abruptly. The amp stays on (see switch).
             - audio_dac.mute_on: es8311_dac
-            - script.stop: theme_loop
-            - media_player.stop:
-                id: toilet_media
             - lvgl.label.update:
                 id: status_label
                 text: VACANT

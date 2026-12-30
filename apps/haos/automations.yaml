@@ -1,1 +1,45 @@
-[]
+- id: toilet_screen_occupancy_radio
+  alias: Toilet - Screen Occupancy Radio
+  description: Play NPO Radio 2 (which carries the Top 2000) on the toilet screen through
+    Music Assistant while the panel's Occupied switch is on, and stop it when the room is
+    vacant. The panel mutes its codec on vacancy by itself; this starts and stops the
+    stream.
+  variables:
+    # The Music Assistant player for the panel's Sendspin endpoint, NOT the ESPHome
+    # media_player entity, so playback can join a synchronised group with other rooms.
+    player: media_player.toilet_speaker
+    station: NPO Radio 2
+  triggers:
+  - trigger: state
+    entity_id: switch.toilet_toilet_screen_occupied
+    from: 'off'
+    to: 'on'
+    id: occupied
+  - trigger: state
+    entity_id: switch.toilet_toilet_screen_occupied
+    from: 'on'
+    to: 'off'
+    id: vacant
+  conditions: []
+  actions:
+  - choose:
+    - conditions:
+      - condition: trigger
+        id: occupied
+      sequence:
+      - action: music_assistant.play_media
+        target:
+          entity_id: '{{ player }}'
+        data:
+          media_id: '{{ station }}'
+          media_type: radio
+          enqueue: replace
+    - conditions:
+      - condition: trigger
+        id: vacant
+      sequence:
+      - action: media_player.media_stop
+        target:
+          entity_id: '{{ player }}'
+  # A quick vacant/occupied flip must end in the state of the last change, not queue both.
+  mode: restart
