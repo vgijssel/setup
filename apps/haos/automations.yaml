@@ -5,9 +5,10 @@
     vacant. The panel mutes its codec on vacancy by itself; this starts and stops the
     stream.
   variables:
-    # The Music Assistant player for the panel's Sendspin endpoint, NOT the ESPHome
-    # media_player entity, so playback can join a synchronised group with other rooms.
-    player: media_player.toilet_speaker
+    # The Music Assistant player for the panel (platform music_assistant), NOT the ESPHome
+    # media_player.toilet_toilet_screen_toilet_speaker, so playback can join a synchronised
+    # group with other rooms.
+    player: media_player.toilet_screen_toilet_speaker
     station: NPO Radio 2
   triggers:
   - trigger: state
