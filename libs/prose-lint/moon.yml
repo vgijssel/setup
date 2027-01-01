@@ -12,9 +12,13 @@ tasks:
       - file: line.tmpl
       - file: /.vale.ini
       - file: /.vale/.gitignore
-      - file: /.trunk/trunk.yaml
-      - file: /bin/trunk
-      - file: /bin/.trunk@latest.pkg
+      - file: /libs/lint/lint.py
+      - file: /libs/lint/config.toml
+      - file: /bin/vale
+      - glob: /bin/.vale-*
+      - file: /bin/python3
+      - glob: /bin/.python3-*
+      - file: /third_party/python-lint/uv.lock
       - file: /bin/bats
       - file: /bin/.bats-1.11.0.pkg
       - file: /apps/pikvm/deploy.py

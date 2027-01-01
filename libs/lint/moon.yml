@@ -1,0 +1,21 @@
+language: python
+layer: library
+
+# bin/lint: the shared runner behind every project's inherited lint_* tasks.
+tasks:
+  test:
+    command: bats tests/lint.bats
+    inputs:
+      - tests/**/*
+      - lint.py
+      - config.toml
+      - /.shellcheckrc
+      - /.yamllint.yaml
+      - /.isort.cfg
+      - /bin/bats
+      - /bin/.bats-*
+      - /bin/python3
+      - /bin/.python3-*
+      - "@group(python_lint_tools)"
+    options:
+      cache: true

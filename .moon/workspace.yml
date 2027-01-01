@@ -16,6 +16,11 @@ projects:
     - third_party/javascript/tools/*
   sources:
     devcontainer: .devcontainer
+    # Lints the files outside every other project (bin/, .github/, openspec/, docs/, root files).
+    root: .
 vcs:
   defaultBranch: main
   manager: git
+  # Git hooks are NOT managed here: moon 1.41 cannot sync hooks in a git worktree (`.git` is a
+  # file there), and with syncHooks enabled every task run in a worktree fails. The hooks live in
+  # libs/lint/git-hooks and .envrc points core.hooksPath at them.

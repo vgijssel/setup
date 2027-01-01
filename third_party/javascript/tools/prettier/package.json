@@ -1,0 +1,10 @@
+{
+  "name": "prettier",
+  "private": true,
+  "files": [
+    "package.json"
+  ],
+  "dependencies": {
+    "prettier": "3.8.1"
+  }
+}

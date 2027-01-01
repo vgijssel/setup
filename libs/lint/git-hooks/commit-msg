@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The local half of the conventional-commit check. CI lints the pull request title instead,
+# because squash merges make the title the commit on main (.github/workflows/commit-convention.yaml).
+set -euo pipefail
+
+exec bin/commitlint --edit "$1"

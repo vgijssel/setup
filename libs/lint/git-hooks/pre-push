@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs the lint tasks of every project the pushed commits affect, compared with main.
+set -euo pipefail
+
+targets=()
+for tool in $(bin/lint tools); do
+    targets+=(":lint_${tool}")
+done
+exec bin/moon run --affected --remote "${targets[@]}"

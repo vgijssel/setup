@@ -1,0 +1,10 @@
+{
+  "name": "renovate",
+  "private": true,
+  "files": [
+    "package.json"
+  ],
+  "dependencies": {
+    "renovate": "42.92.4"
+  }
+}

@@ -108,7 +108,7 @@ def check(path):
             target = Path(directory) / f"{len(locations)}.md"
             target.write_text(text)
             for index, (original, content) in enumerate(
-                zip(contents, text.splitlines())
+                zip(contents, text.splitlines(), strict=False)
             ):
                 padding = len(original) - len(content)
                 line, column = positions[index]

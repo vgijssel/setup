@@ -178,7 +178,7 @@ time by testing only affected code. Modular design improves code reuse and maint
 ### Code Quality Gates
 
 All code submissions MUST pass:
-1. **Linting & Formatting**: `trunk fmt` and `trunk check` before committing
+1. **Linting & Formatting**: `moon run :format` and the `lint_*` tasks before committing
 2. **Test Execution**: All tests pass (`nx affected:test` for changed code)
 3. **Peer Review**: At least one approved review
 4. **Constitution Compliance**: Adherence to all principles validated

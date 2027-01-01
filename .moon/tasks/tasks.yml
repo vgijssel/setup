@@ -55,3 +55,141 @@ fileGroups:
     - /bin/solidcraft-cli
     - /bin/.solidcraft-cli-*
     - /bin/hermit
+
+  # Shared by every lint_* task: bin/lint itself, its exclusion list, and the python3 it runs on.
+  lint_helper:
+    - /bin/lint
+    - /libs/lint/lint.py
+    - /libs/lint/config.toml
+    - /bin/python3
+    - /bin/.python3-*
+    - /bin/hermit
+
+  python_lint_tools:
+    - /bin/uv
+    - /bin/.uv-*
+    - /third_party/python-lint/pyproject.toml
+    - /third_party/python-lint/uv.lock
+    - /third_party/python-lint/.python-version
+
+# One task per linter, inherited by every project; the root project (/moon.yml) runs the same
+# tasks over the files that belong to no project. bin/lint selects the project's files for the
+# tool, applies libs/lint/config.toml, and exits 0 when there is nothing to check, so a project
+# without YAML still runs lint_yamllint instantly. Split per tool so that changing one tool's
+# configuration re-runs only that tool. `moon run :format` applies every formatter locally.
+#
+# Tasks that detect a file type by shebang (shell, Python) take `**/*` as input: an
+# extensionless script must still invalidate the cache.
+tasks:
+  lint_black:
+    command: $workspaceRoot/bin/lint check black
+    inputs:
+      - "**/*"
+      - /bin/black
+      - "@group(lint_helper)"
+      - "@group(python_lint_tools)"
+    options: &lint_options
+      cache: true
+      outputStyle: buffer-only-failure
+
+  lint_buildifier:
+    command: $workspaceRoot/bin/lint check buildifier
+    inputs:
+      - "**/BUILD"
+      - "**/BUILD.bazel"
+      - "**/WORKSPACE"
+      - "**/WORKSPACE.bazel"
+      - "**/WORKSPACE.bzlmod"
+      - "**/MODULE.bazel"
+      - "**/*.bzl"
+      - /bin/buildifier
+      - /bin/.buildifier-*
+      - "@group(lint_helper)"
+    options: *lint_options
+
+  lint_isort:
+    command: $workspaceRoot/bin/lint check isort
+    inputs:
+      - "**/*"
+      - /.isort.cfg
+      - /bin/isort
+      - "@group(lint_helper)"
+      - "@group(python_lint_tools)"
+    options: *lint_options
+
+  lint_prettier:
+    command: $workspaceRoot/bin/lint check prettier
+    deps:
+      - prettier:build
+    inputs:
+      - "**/*.{cjs,css,cts,gql,graphql,htm,html,js,json,jsx,less,markdown,md,mjs,mts,scss,ts,tsx,yaml,yml}"
+      - /.prettierrc
+      - /.prettierignore
+      - /third_party/javascript/tools/prettier/package.json
+      - /pnpm-lock.yaml
+      - "@group(lint_helper)"
+    options: *lint_options
+
+  lint_ruff:
+    command: $workspaceRoot/bin/lint check ruff
+    inputs:
+      - "**/*"
+      - /ruff.toml
+      - /bin/ruff
+      - /bin/.ruff-*
+      - "@group(lint_helper)"
+    options: *lint_options
+
+  lint_shellcheck:
+    command: $workspaceRoot/bin/lint check shellcheck
+    inputs:
+      - "**/*"
+      - /.shellcheckrc
+      - /bin/shellcheck
+      - /bin/.shellcheck-*
+      - "@group(lint_helper)"
+    options: *lint_options
+
+  lint_taplo:
+    command: $workspaceRoot/bin/lint check taplo
+    inputs:
+      - "**/*.toml"
+      - /bin/taplo
+      - /bin/.taplo-*
+      - "@group(lint_helper)"
+    options: *lint_options
+
+  # Reports only findings on lines this change adds against the merge base with main, the way
+  # Trunk did, because about 3,600 existing Vale findings remain a backlog. The result depends on
+  # that base, not only on the inputs, so it is never cached. `LINT_ALL=1` shows the backlog.
+  lint_vale:
+    command: $workspaceRoot/bin/lint check vale
+    inputs:
+      - "**/*.{md,markdown,py,yaml,yml,tpl,txt}"
+      - /.vale.ini
+      - /libs/prose-lint/comments.py
+      - /libs/prose-lint/line.tmpl
+      - /bin/vale
+      - /bin/.vale-*
+      - "@group(lint_helper)"
+      - "@group(python_lint_tools)"
+    options:
+      cache: false
+      outputStyle: buffer-only-failure
+
+  lint_yamllint:
+    command: $workspaceRoot/bin/lint check yamllint
+    inputs:
+      - "**/*.{yaml,yml}"
+      - /.yamllint.yaml
+      - /bin/yamllint
+      - "@group(lint_helper)"
+      - "@group(python_lint_tools)"
+    options: *lint_options
+
+  # Rewrites files in place, so it never runs in CI and is never cached.
+  format:
+    command: $workspaceRoot/bin/lint fix
+    deps:
+      - prettier:build
+    local: true

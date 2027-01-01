@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Formats the staged files in place and restages them. A file that also has unstaged changes is
+# formatted but not restaged, and the commit stops so nothing unreviewed is committed.
+#
+# Then runs adr-kit's own pre-commit hook (judge + adr-suggest) over the final staged diff.
+# bin/adr-kit-pre-commit is the upstream templates/githooks/pre-commit copied verbatim; it is
+# not at adr-kit's default .githooks/pre-commit because `/adr-kit:upgrade` with
+# pre_commit.enabled:false (.adr-kit/settings.json) deletes its own hook from that path. A
+# machine without adr-kit skips the check instead of blocking the commit.
+set -euo pipefail
+
+bin/lint fix --staged
+exec bin/adr-kit-pre-commit

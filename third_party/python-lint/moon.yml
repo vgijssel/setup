@@ -1,0 +1,15 @@
+layer: library
+language: python
+
+# Pinned Python linters (black, isort, yamllint) and the tree-sitter grammar behind the prose
+# comment adapter. bin/black, bin/isort, bin/yamllint and bin/lint run them through `uv run`.
+tasks:
+  build:
+    command: uv sync --frozen
+    inputs:
+      - pyproject.toml
+      - uv.lock
+      - .python-version
+    options:
+      cache: false
+      mutex: python-lint-sync

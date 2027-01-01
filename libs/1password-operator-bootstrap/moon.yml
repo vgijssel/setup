@@ -1,3 +1,5 @@
+# moon 1.41 cannot read back a cached task target whose project id starts with a digit.
+id: onepassword-operator-bootstrap
 language: bash
 layer: library
 tags:

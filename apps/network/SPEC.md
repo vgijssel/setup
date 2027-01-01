@@ -126,8 +126,8 @@ VAULT_ADDR=https://openbao.secret.vgijssel.nl VAULT_TOKEN=<root-from-.env> \
   bao kv put kv/network-tailscale-crossplane api_key=tskey-api-xxxx
 
 # Quality gates
-trunk fmt
-trunk check
+moon run network:format
+moon run network:lint_yamllint network:lint_shellcheck network:lint_vale
 
 # Verification
 kubectl --context vcluster-docker_network get providers.pkg.crossplane.io
@@ -239,7 +239,7 @@ spec:
 No unit-test framework — this is declarative infra validated by live reconciliation on a
 recreated cluster (the change is applied directly, per the request).
 
-- **Lint:** `trunk fmt` + `trunk check` (yamllint, shellcheck) must pass.
+- **Lint:** `moon run network:format` and the `network:lint_*` tasks (yamllint, shellcheck) must pass.
 - **Provider health:** `Provider` `INSTALLED=True HEALTHY=True`; `ProviderConfig` accepted.
 - **ACL reconcile:** the `ACL` MR reaches `SYNCED=True READY=True`; the live tailnet policy
   (admin console / `tailscale` API) matches the authored HuJSON. Verify create/adopt
@@ -264,7 +264,7 @@ recreated cluster (the change is applied directly, per the request).
 **Always**
 - Pin the provider by digest; keep `deletionPolicy: Orphan` on every managed resource.
 - Keep every network bundle `targetCustomizations`-scoped to `cluster.vgijssel.nl/name: network`.
-- Run `trunk fmt` + `trunk check` before considering a change done.
+- Run `moon run network:format` and the `network:lint_*` tasks before considering a change done.
 - Preserve the tailnet ACL content verbatim when translating `main.tf` → the `ACL` HuJSON.
 
 **Ask first**
