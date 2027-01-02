@@ -101,7 +101,7 @@ here:
 | 22 | Access | `192.168.22.0/24` | yes | yes | **internet (DNAT)** | `access` guest cluster (Octelium, Cordium) |
 | 30 | Automation | `192.168.30.0/24` | yes | n/a | Trusted only | **Home Assistant (HAOS)** `.30` |
 | 40 | Trusted | `192.168.40.0/24` | yes | yes | — | MacBook, iPhone |
-| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`, **slimmelezer** `.4`, **dining-table-shelly** `.5`, **growatt** `.6`, **garage-shelly** `.7`, **toilet-screen** `.8`, **garden-plug** `.9`), **`supply-closet-shelly`** `.10` (stock Shelly firmware), WiCAN Pro |
+| 50 | IoT-Local | `192.168.50.0/24` | **no** | **isolated** | no | esphome (incl. **toilet-dimmer** `.2`, **monkey-dimmer** `.3`, **slimmelezer** `.4`, **dining-table-shelly** `.5`, **growatt** `.6`, **garage-shelly** `.7`, **toilet-screen** `.8`, **garden-plug** `.9`), **`supply-closet-shelly`** `.10`, **`office-3d-printer-pm`** `.11` (stock Shelly firmware), WiCAN Pro |
 | 60 | IoT-Cloud | `192.168.60.0/24` | yes | **isolated** | no | dishwasher, washing machine, car charger |
 | 70 | Media | `192.168.70.0/24` | yes | **yes** | Trusted + Automation | TV, Sonos |
 | 80 | Shared Services (DMZ) | `192.168.80.0/24` | yes | yes | Trusted + Media + mesh ingress | Plex / Jellyfin media cluster |
@@ -157,7 +157,7 @@ bridged; never run two DHCP servers on one L2):
 | 22 | `.100` to `.199` | guest-cluster nodes take leases; `.200` to `.250` is the LoadBalancer range and must stay **out of the pool** | `24h` |
 | 30 | `.100`–`.199` | HAOS is **static** `192.168.30.30` | 24h |
 | 40 | `.100`–`.199` | — | 24h |
-| 50 | `.100`–`.199` | **static**: toilet-dimmer `.2`, monkey-dimmer `.3`, slimmelezer `.4`, dining-table-shelly `.5`, growatt `.6`, garage-shelly `.7`, toilet-screen `.8`, garden-plug `.9`, `supply-closet-shelly` `.10`; all other devices reserved by MAC | 24h |
+| 50 | `.100`–`.199` | **static**: toilet-dimmer `.2`, monkey-dimmer `.3`, slimmelezer `.4`, dining-table-shelly `.5`, growatt `.6`, garage-shelly `.7`, toilet-screen `.8`, garden-plug `.9`, `supply-closet-shelly` `.10`, `office-3d-printer-pm` `.11`; all other devices reserved by MAC | 24h |
 | 60 | `.100`–`.199` | all devices reserved by MAC | 24h |
 | 70 | `.100`–`.199` | Sonos reserved by MAC | 24h |
 | 80 | `.100`–`.199` | service IPs from `.200`–`.250` | 24h |
@@ -185,6 +185,7 @@ bridged; never run two DHCP servers on one L2):
   | `192.168.50.8` | `toilet-screen` (ESP32-P4 touchscreen panel, `apps/haos/esphome/toilet_screen.yaml`) |
   | `192.168.50.9` | `garden-plug` (smart plug in the garden) |
   | `192.168.50.10` | `supply-closet-shelly` (stock Shelly firmware, **not managed from this repo**) |
+  | `192.168.50.11` | `office-3d-printer-pm` (Shelly for the office 3D printer, stock Shelly firmware, **not managed from this repo**) |
 
   **This table has drifted from reality once already, so read it as a record and not as an
   authority.** `dining-table-shelly` held `.5` while the table still advertised `.5` as the
@@ -194,7 +195,9 @@ bridged; never run two DHCP servers on one L2):
   such devices may exist. **Confirm an address is dead before assigning it** — a ping from
   HAOS is enough, since VLAN 50 is client-isolated and does not answer from Trusted.
 
-  Next free static is `.11`. `.10` went to `supply-closet-shelly` on 2027-01-01 after a probe
+  Next free static is `.12`. `.11` went to `office-3d-printer-pm` on 2027-01-02 after a probe
+  from HAOS found no ping reply and neither port 80 nor the ESPHome API port open there.
+  `.10` went to `supply-closet-shelly` on 2027-01-01 after a probe
   from HAOS found no ping reply and neither the Shelly web port (80) nor the ESPHome API port
   open there. It runs stock Shelly firmware, so like `dining-table-shelly` it has no config
   under `apps/haos/esphome/` and this row is its only record. `.9` went to `garden-plug` on
