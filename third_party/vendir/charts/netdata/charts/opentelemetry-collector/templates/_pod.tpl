@@ -1,7 +1,7 @@
 {{- define "opentelemetry-collector.pod" -}}
-{{- with .Values.imagePullSecrets }}
+{{- if .Values.imagePullSecrets }}
 imagePullSecrets:
-  {{- toYaml . | nindent 2 }}
+  {{- tpl (toYaml .Values.imagePullSecrets) . | nindent 2 }}
 {{- end }}
 serviceAccountName: {{ include "opentelemetry-collector.serviceAccountName" . }}
 automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
@@ -28,7 +28,23 @@ containers:
       - {{ . }}
       {{- end }}
     securityContext:
-      {{- if and (not (.Values.securityContext)) (.Values.presets.logsCollection.storeCheckpoints) }}
+      {{- if and (not (.Values.securityContext)) (.Values.presets.profiling.enabled) }}
+      runAsUser: 0
+      runAsGroup: 0
+      privileged: false
+      allowPrivilegeEscalation: false
+      seccompProfile:
+        type: Unconfined
+      {{- if semverCompare ">= 1.30-0" .Capabilities.KubeVersion.Version }}
+      appArmorProfile:
+        type: Unconfined
+      {{- end }}
+      seLinuxOptions:
+        type: spc_t
+      capabilities:
+        drop: [ALL]
+        add: ["BPF", "PERFMON", "SYS_PTRACE", "SYS_RESOURCE", "DAC_READ_SEARCH", "SYSLOG", "CHECKPOINT_RESTORE", "IPC_LOCK"]
+      {{- else if and (not (.Values.securityContext)) (.Values.presets.logsCollection.storeCheckpoints) }}
       runAsUser: 0
       runAsGroup: 0
       {{- else -}}
@@ -52,7 +68,35 @@ containers:
           fieldRef:
             apiVersion: v1
             fieldPath: status.podIP
-      {{- if or .Values.presets.kubeletMetrics.enabled (and .Values.presets.kubernetesAttributes.enabled (eq .Values.mode "daemonset")) }}
+      - name: OTEL_K8S_NODE_NAME
+        valueFrom:
+          fieldRef:
+            fieldPath: spec.nodeName
+      - name: OTEL_K8S_NODE_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.hostIP
+      - name: OTEL_K8S_NAMESPACE
+        valueFrom:
+          fieldRef:
+            apiVersion: v1
+            fieldPath: metadata.namespace
+      - name: OTEL_K8S_POD_NAME
+        valueFrom:
+          fieldRef:
+            apiVersion: v1
+            fieldPath: metadata.name
+      - name: OTEL_K8S_POD_IP
+        valueFrom:
+          fieldRef:
+            apiVersion: v1
+            fieldPath: status.podIP
+      {{- if or
+        .Values.presets.kubeletMetrics.enabled
+        (and .Values.presets.kubernetesAttributes.enabled (eq .Values.mode "daemonset"))
+        (and (or .Values.presets.annotationDiscovery.logs.enabled .Values.presets.annotationDiscovery.metrics.enabled) (eq .Values.mode "daemonset"))
+        (and .Values.presets.resourceDetection.enabled (or .Values.presets.resourceDetection.k8s_api.enabled ((.Values.presets.resourceDetection.k8snode).enabled)))
+      }}
       - name: K8S_NODE_NAME
         valueFrom:
           fieldRef:
@@ -66,12 +110,12 @@ containers:
       - name: GOMEMLIMIT
         value: {{ include "opentelemetry-collector.gomemlimit" .Values.resources.limits.memory | quote }}
       {{- end }}
-      {{- with .Values.extraEnvs }}
-      {{- . | toYaml | nindent 6 }}
+      {{- if .Values.extraEnvs }}
+      {{- tpl (toYaml .Values.extraEnvs) . | nindent 6 }}
       {{- end }}
-    {{- with .Values.extraEnvsFrom }}
+    {{- if .Values.extraEnvsFrom }}
     envFrom:
-    {{- . | toYaml | nindent 6 }}
+    {{- tpl (toYaml .Values.extraEnvsFrom) . | nindent 6 }}
     {{- end }}
     {{- if .Values.lifecycleHooks }}
     lifecycle:
@@ -132,9 +176,14 @@ containers:
       {{- if .Values.startupProbe.terminationGracePeriodSeconds | empty | not }}
       terminationGracePeriodSeconds: {{ .Values.startupProbe.terminationGracePeriodSeconds }}
       {{- end }}
+      {{- $startupHttpGet := .Values.startupProbe.httpGet | default dict }}
       httpGet:
-        path: {{ .Values.startupProbe.httpGet.path }}
-        port: {{ .Values.startupProbe.httpGet.port }}
+        path: {{ $startupHttpGet.path | default "/" }}
+        port: {{ $startupHttpGet.port | default 13133 }}
+    {{- end }}
+    {{- with .Values.resizePolicy }}
+    resizePolicy:
+      {{- toYaml . | nindent 6 }}
     {{- end }}
     {{- with .Values.resources }}
     resources:
@@ -158,10 +207,24 @@ containers:
       {{- end }}
       {{- end }}
       {{- if .Values.presets.hostMetrics.enabled }}
+      {{- if .Values.presets.hostMetrics.hardenedMode }}
+      - name: host-proc
+        mountPath: /hostfs/proc
+        readOnly: true
+      - name: host-sys
+        mountPath: /hostfs/sys
+        readOnly: true
+      {{- else }}
       - name: hostfs
         mountPath: /hostfs
         readOnly: true
         mountPropagation: HostToContainer
+      {{- end }}
+      {{- end }}
+      {{- if .Values.presets.profiling.enabled }}
+      - name: tracefs
+        mountPath: /sys/kernel/tracing
+        readOnly: true
       {{- end }}
       {{- if .Values.extraVolumeMounts }}
       {{- tpl (toYaml .Values.extraVolumeMounts) . | nindent 6 }}
@@ -178,6 +241,9 @@ priorityClassName: {{ .Values.priorityClassName | quote }}
 {{- end }}
 {{- if .Values.runtimeClassName }}
 runtimeClassName: {{ .Values.runtimeClassName | quote }}
+{{- end }}
+{{- if .Values.terminationGracePeriodSeconds }}
+terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
 {{- end }}
 volumes:
   {{- if or .Values.configMap.create .Values.configMap.existingName }}
@@ -203,16 +269,34 @@ volumes:
       path: /var/lib/docker/containers
   {{- end }}
   {{- if .Values.presets.hostMetrics.enabled }}
+  {{- if .Values.presets.hostMetrics.hardenedMode }}
+  - name: host-proc
+    hostPath:
+      path: /proc
+  - name: host-sys
+    hostPath:
+      path: /sys
+  {{- else }}
   - name: hostfs
     hostPath:
       path: /
   {{- end }}
+  {{- end }}
+  {{- if .Values.presets.profiling.enabled }}
+  - name: tracefs
+    hostPath:
+      path: /sys/kernel/tracing
+  {{- end }}
   {{- if .Values.extraVolumes }}
   {{- tpl (toYaml .Values.extraVolumes) . | nindent 2 }}
   {{- end }}
-{{- with .Values.nodeSelector }}
+{{- $nodeSelector := .Values.nodeSelector }}
+{{- if .Values.presets.profiling.enabled }}
+{{- $nodeSelector = mustMergeOverwrite (dict "kubernetes.io/os" "linux") ($nodeSelector | default dict) }}
+{{- end }}
+{{- with $nodeSelector }}
 nodeSelector:
-  {{- toYaml . | nindent 2 }}
+  {{- tpl (toYaml .) $ | nindent 2 }}
 {{- end }}
 {{- with .Values.affinity }}
 affinity:
