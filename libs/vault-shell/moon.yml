@@ -11,3 +11,7 @@ tasks:
 
   test:
     command: uv run test_vault_shell.py
+    options:
+      # The `python` tag inherits `uv run --all-extras pytest`; replace its args instead of
+      # appending to them, which produced `uv run --all-extras pytest run test_vault_shell.py`.
+      mergeArgs: replace

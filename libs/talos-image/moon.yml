@@ -2,15 +2,14 @@ language: bash
 layer: library
 project:
   description: Custom Talos Linux installer image with Realtek drivers for Cozystack
-  metadata:
-    dependencies:
-      siderolabs/talos:
-        version: v1.12.6
-        datasource: github-releases
-      siderolabs/realtek-firmware:
-        version: "20251125"
-        datasource: docker
-        packageName: ghcr.io/siderolabs/realtek-firmware
+  dependencies:
+    siderolabs/talos:
+      version: v1.12.6
+      datasource: github-releases
+    siderolabs/realtek-firmware:
+      version: "20251125"
+      datasource: docker
+      packageName: ghcr.io/siderolabs/realtek-firmware
 tags:
   - docker
   - image

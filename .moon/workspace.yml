@@ -1,7 +1,7 @@
 $schema: ./cache/schemas/workspace.json
 hasher:
   walkStrategy: vcs
-unstable_remote:
+remote:
   host: grpc://127.0.0.1:9092
   cache:
     compression: zstd
@@ -14,8 +14,13 @@ projects:
     - libs/*
     - third_party/*
     - third_party/javascript/tools/*
+    # moon v2 turns a FILE matched by the globs into a project rooted at its parent
+    # directory (v1 skipped it with a warning), so these would add `apps` and `tools`.
+    - "!apps/CLAUDE.md"
+    - "!apps/.fleetignore"
+    - "!third_party/javascript/tools/.gitignore"
   sources:
     devcontainer: .devcontainer
 vcs:
   defaultBranch: main
-  manager: git
+  client: git

@@ -63,6 +63,6 @@ tasks:
       - dist
 
   test:
-    command: bash -c "cd src && go test -v -count=1 ./..."
+    script: cd src && go test -v -count=1 ./...
     options:
       runFromWorkspaceRoot: false

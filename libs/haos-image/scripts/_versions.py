@@ -3,11 +3,11 @@
 There is no single file holding it, and that is deliberate rather than an oversight. Each of the
 three has a different owner, so each has to live where its owner can write it:
 
-``moon.yml`` ``project.metadata.dependencies``
+``moon.yml`` ``project.dependencies``
     The UPSTREAM version, ``18.2``. Renovate owns it, through the jsonata customManager in
     renovate.json that already reads that block out of every moon.yml.
 
-``moon.yml`` ``project.metadata.release_please_version``
+``moon.yml`` ``project.release_please_version``
     The same release expressed as semver, ``18.2.0``. A human owns it.
 
 ``release-please-config.json`` ``packages["libs/haos-image"].release-as``
@@ -83,7 +83,7 @@ def _read_moon_metadata() -> tuple[str, str]:
 
     The file is hand-written and shallow, so a line scan is honest here and avoids making this
     project depend on PyYAML, which is not otherwise installed. The scan is anchored on the
-    dependency key and on the metadata-level indentation so a comment mentioning either name
+    dependency key and on the dependency-level indentation so a comment mentioning either name
     cannot satisfy it.
     """
     text = MOON_YML.read_text()
@@ -104,7 +104,7 @@ def _read_moon_metadata() -> tuple[str, str]:
                 upstream = match.group(1)
                 break
             # Left the dependency's own block without finding a version.
-            if stripped and not line.startswith(" " * 8):
+            if stripped and not line.startswith(" " * 6):
                 in_dep = False
 
     release_please = None
@@ -119,12 +119,12 @@ def _read_moon_metadata() -> tuple[str, str]:
     if upstream is None:
         raise VersionError(
             f"{MOON_YML} declares no version for {UPSTREAM_DEP} under "
-            "project.metadata.dependencies. Renovate writes that value; if it is gone, the "
+            "project.dependencies. Renovate writes that value; if it is gone, the "
             "jsonata customManager in renovate.json has nothing to track."
         )
     if release_please is None:
         raise VersionError(
-            f"{MOON_YML} declares no project.metadata.release_please_version. It must be the "
+            f"{MOON_YML} declares no project.release_please_version. It must be the "
             "upstream version with a .0 patch, and must match release-as in "
             "release-please-config.json."
         )
