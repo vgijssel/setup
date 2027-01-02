@@ -10,7 +10,7 @@
       "fileFormat": "yaml",
       "managerFilePatterns": ["/(^|/)moon\\.yml$/"],
       "matchStrings": [
-        "$each(project.metadata.dependencies, function($v, $k) { { \"depName\": $k, \"currentValue\": $v.version, \"datasource\": $v.datasource, \"packageName\": $v.packageName } })"
+        "$each(project.dependencies, function($v, $k) { { \"depName\": $k, \"currentValue\": $v.version, \"datasource\": $v.datasource, \"packageName\": $v.packageName } })"
       ]
     },
     {
@@ -60,7 +60,7 @@
       "semanticCommitType": "fix"
     },
     {
-      "description": "Home Assistant OS image. The versioning regex is load-bearing: upstream stable tags are TWO-part (18.5, 18.4, 17.3) and prereleases are 18.5.rc1, which is not semver at all, so this matches only two-part stable tags and rc builds can never be proposed. Renovate bumps project.metadata.dependencies in libs/haos-image/moon.yml and nothing else; the release version is pinned by hand as release-as in release-please-config.json, and libs/haos-image/version_test.py fails until release_please_version and release-as have been moved to match.",
+      "description": "Home Assistant OS image. The versioning regex is load-bearing: upstream stable tags are TWO-part (18.5, 18.4, 17.3) and prereleases are 18.5.rc1, which is not semver at all, so this matches only two-part stable tags and rc builds can never be proposed. Renovate bumps project.dependencies in libs/haos-image/moon.yml and nothing else; the release version is pinned by hand as release-as in release-please-config.json, and libs/haos-image/version_test.py fails until release_please_version and release-as have been moved to match.",
       "matchPackageNames": ["home-assistant/operating-system"],
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)$",
       "semanticCommitType": "feat",

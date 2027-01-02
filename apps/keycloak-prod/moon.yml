@@ -7,19 +7,19 @@ tags:
   - infrastructure
 tasks:
   init:
-    command: tofu init -backend-config=/secrets/keycloak-prod/backend.hcl
+    command: tofu init "-backend-config=/secrets/keycloak-prod/backend.hcl"
     options:
       runInCI: false
 
   plan:
-    command: tofu plan -var-file=/secrets/keycloak-prod/secrets.tfvars
+    command: tofu plan "-var-file=/secrets/keycloak-prod/secrets.tfvars"
     deps:
       - ~:init
     options:
       runInCI: false
 
   apply:
-    command: tofu apply -auto-approve -var-file=/secrets/keycloak-prod/secrets.tfvars
+    command: tofu apply "-auto-approve" "-var-file=/secrets/keycloak-prod/secrets.tfvars"
     deps:
       - ~:init
     options:
@@ -27,7 +27,7 @@ tasks:
       interactive: true
 
   destroy:
-    command: tofu destroy -auto-approve -var-file=/secrets/keycloak-prod/secrets.tfvars
+    command: tofu destroy "-auto-approve" "-var-file=/secrets/keycloak-prod/secrets.tfvars"
     deps:
       - ~:init
     options:

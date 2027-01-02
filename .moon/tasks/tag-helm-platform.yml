@@ -1,4 +1,7 @@
 $schema: ../cache/schemas/tasks.json
+# moon v2 inherits every file in .moon/tasks/ globally; scope this one to its tag.
+inheritedBy:
+  tag: helm-platform
 
 tasks:
   generate:

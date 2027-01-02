@@ -59,8 +59,8 @@ Usage: $(basename "$0") [OPTIONS]
 
 Upgrade Talos OS images on the enigma-cozy cluster nodes.
 
-The target version is read from libs/talos-image/moon.yml metadata:
-  project.metadata.dependencies["siderolabs/talos"].version
+The target version is read from libs/talos-image/moon.yml project fields:
+  project.dependencies["siderolabs/talos"].version
 
 The script compares both the version tag AND the image digest (SHA) to determine
 if an upgrade is needed. This allows detecting image changes even when the version
@@ -119,10 +119,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-TARGET_VERSION=$(yq '.project.metadata.dependencies["siderolabs/talos"].version' "${TALOS_IMAGE_MOON_YML}")
+TARGET_VERSION=$(yq '.project.dependencies["siderolabs/talos"].version' "${TALOS_IMAGE_MOON_YML}")
 if [[ -z "${TARGET_VERSION}" || "${TARGET_VERSION}" == "null" ]]; then
     log_error "Could not find Talos version in ${TALOS_IMAGE_MOON_YML}"
-    log_error "Expected path: project.metadata.dependencies[\"siderolabs/talos\"].version"
+    log_error "Expected path: project.dependencies[\"siderolabs/talos\"].version"
     exit 1
 fi
 

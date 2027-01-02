@@ -1,4 +1,7 @@
 $schema: ../cache/schemas/tasks.json
+# moon v2 inherits every file in .moon/tasks/ globally; scope this one to its tag.
+inheritedBy:
+  tag: fleet
 
 # Inherited by every project tagged `fleet`, i.e. every app that ships Fleet bundles
 # (apps/<app>/src/<component>/fleet.yaml). Tag a new app with `fleet` and it gets the

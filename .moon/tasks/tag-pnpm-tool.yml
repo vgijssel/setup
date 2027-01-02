@@ -1,3 +1,6 @@
+# moon v2 inherits every file in .moon/tasks/ globally; scope this one to its tag.
+inheritedBy:
+  tag: pnpm-tool
 tasks:
   build:
     script: rm -rf ./dist && pnpm deploy --filter . --config.node-linker=hoisted --config.prefer-symlinked-executables=false ./dist >&2
@@ -20,7 +23,7 @@ tasks:
     command: $workspaceRoot/.moon/scripts/pnpm-exec-in-cwd.sh
     deps:
       - ~:build
-    local: true
+    preset: server
     options:
       cache: false
       outputStyle: stream
